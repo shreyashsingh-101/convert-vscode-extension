@@ -19,6 +19,8 @@ export class CreateExperimentPanel {
   private readonly panel: vscode.WebviewPanel;
   private disposables: vscode.Disposable[] = [];
 
+  static isOpen() { return !!this.currentPanel; }
+
   static open(
     context: vscode.ExtensionContext,
     options: CreateExperimentPanelOptions,

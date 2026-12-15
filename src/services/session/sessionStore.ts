@@ -1,3 +1,4 @@
+import { profiles } from "../../auth/profiles";
 import * as vscode from "vscode";
 
 export interface SelectOption {
@@ -7,7 +8,7 @@ export interface SelectOption {
 
 export interface ActiveSelectionState {
   authMode: "apikey" | "oauth";
-  apiKey?: string | null;
+  profileId?: string;
   accountId?: string;
   projectId?: string | null;
   projectName?: string;
@@ -35,7 +36,6 @@ export interface MpcServerStatusState {
 }
 
 const CONFIG_KEY = "convertConfig";
-const MCP_STATE_KEY = "convertMcpState";
 
 export class SessionStore {
   private selection: ActiveSelectionState = {
@@ -61,33 +61,24 @@ export class SessionStore {
   }
 
   private hydrate() {
-    const persistedSelection =
-      this.context.globalState.get<ActiveSelectionState>(CONFIG_KEY) ?? {};
-    const persistedMcp =
-      this.context.globalState.get<MpcServerStatusState>(MCP_STATE_KEY) ?? {};
+    this.reset();
+  }
 
-    this.selection = {
-      authMode: "apikey",
-      ...persistedSelection,
-    };
-    this.mcpState = {
-      enabled: true,
-      running: false,
-      ...persistedMcp,
-    };
+  reset() {
+    this.projectCache.clear();
+    this.experienceCache.clear();
+    this.variationCache.clear();
+    const initial = profiles.id === "default" ?
+      this.context.globalState.get<ActiveSelectionState>("convert.initialSelection") : undefined;
+    this.selection = {authMode:"apikey", ...(this.context.workspaceState.get<ActiveSelectionState>(profiles.key(CONFIG_KEY)) ?? initial), profileId:profiles.id};
   }
 
   getSelection(): ActiveSelectionState {
     return { ...this.selection };
   }
 
-  async refreshSelectionFromStorage(): Promise<ActiveSelectionState> {
-    const persisted =
-      this.context.globalState.get<ActiveSelectionState>(CONFIG_KEY) ?? {};
-    this.selection = {
-      authMode: "apikey",
-      ...persisted,
-    };
+  async refreshSelectionFromStorage() {
+    // Other windows can share this workspace. Read persisted state only on activation/switch.
     return this.getSelection();
   }
 
@@ -98,10 +89,11 @@ export class SessionStore {
     this.selection = {
       ...this.selection,
       ...patch,
+      profileId: profiles.id,
     };
 
     if (options?.persist !== false) {
-      await this.context.globalState.update(CONFIG_KEY, this.selection);
+      await this.context.workspaceState.update(profiles.key(CONFIG_KEY), this.selection);
     }
 
     if (options?.emit !== false) {
@@ -122,10 +114,6 @@ export class SessionStore {
       ...patch,
       updatedAt: Date.now(),
     };
-
-    if (options?.persist !== false) {
-      await this.context.globalState.update(MCP_STATE_KEY, this.mcpState);
-    }
 
     if (options?.emit !== false) {
       this.mcpEmitter.fire(this.getMcpState());

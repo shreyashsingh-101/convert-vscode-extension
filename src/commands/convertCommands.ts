@@ -1,3 +1,5 @@
+import { History } from "../services/history";
+import { profiles } from "../auth/profiles";
 import * as vscode from "vscode";
 import { getToken } from "../auth/convertAuth";
 import { convertApi } from "../services/convertAPI";
@@ -235,10 +237,8 @@ async function resolveCommandToken(
     return apiKey.trim();
   }
 
-  const selection = await sessionStore.refreshSelectionFromStorage();
-  if (selection.apiKey?.trim()) {
-    return selection.apiKey.trim();
-  }
+  const stored = await profiles.get("apiKey");
+  if (stored) { return stored; }
 
   throw new Error("Not authenticated. Add an API key or login with Convert.");
 }
@@ -788,12 +788,13 @@ async function callConvertApi(
   );
   const requestBody = asObject(args?.body) ?? asObject(args?.payload);
 
-  const data = await convertApi.requestEndpoint(
-    token,
-    path,
-    method,
-    requestBody,
-  );
+  const write = () => convertApi.requestEndpoint(token,path,method,requestBody);
+  const match = /^\/accounts\/([^/]+)\/projects\/([^/]+)\/experiences\/([^/]+)(?:\/variations\/([^/]+))?\/update\/?$/i.exec(path.split("?")[0]);
+  const data = match && method !== "GET" && (match[4] || requestBody?.global_js !== undefined || requestBody?.global_css !== undefined)
+    ? await new History(dependencies.context.globalStorageUri.fsPath, {
+      profileId: profiles.id, accountId: match[1], projectId: match[2], experienceId: match[3], variationId:match[4] || "global",
+    }).push(token,{},undefined,write)
+    : await write();
 
   return {
     status: "ok",
@@ -1209,7 +1210,7 @@ export function registerConvertCommands(
 
   return vscode.Disposable.from(
     ...registrations.map(([name, handler]) =>
-      vscode.commands.registerCommand(name, handler),
+      vscode.commands.registerCommand(name, (...args) => profiles.run(() => handler(...args))),
     ),
   );
 }

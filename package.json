@@ -2,20 +2,37 @@
   "name": "convert-vscode-extension",
   "displayName": "Convert VSCode Extension",
   "description": "Work with Convert experiments from VS Code with code upload, image upload, experiment creation, local server configs, and MCP tools",
-  "version": "0.0.9",
+  "version": "0.0.10",
   "publisher": "ShreyashSingh101",
   "engines": {
     "vscode": "^1.80.0"
   },
   "icon": "resources/icon.png",
-  "categories": ["Other"],
+  "categories": [
+    "Other"
+  ],
   "repository": {
     "type": "git",
     "url": "https://github.com/shreyashsingh-101/convert-vscode-extension"
   },
-  "activationEvents": ["onStartupFinished"],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
   "main": "./out/extension.js",
   "contributes": {
+    "configuration": {
+      "title": "Convert",
+      "properties": {
+        "convert.mcpPort": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 65535,
+          "default": 8765,
+          "scope": "application",
+          "description": "Shared localhost MCP port. Restart all VS Code windows after changing it."
+        }
+      }
+    },
     "viewsContainers": {
       "activitybar": [
         {
@@ -28,20 +45,33 @@
     "views": {
       "convert-panel": [
         {
-          "id": "convertDropZone",
-          "name": "Files Drop Zone",
-          "type": "tree",
-          "icon": "/resources/icon.svg"
-        },
-        {
           "id": "convertSidebar",
           "name": "CVE",
           "type": "webview",
           "icon": "/resources/icon.svg"
+        },
+        {
+          "id": "convertDropZone",
+          "name": "Files Drop Zone",
+          "type": "tree",
+          "icon": "/resources/icon.svg"
+        }
+      ]
+    },
+    "menus": {
+      "explorer/context": [
+        {
+          "command": "convert.addCodeFiles",
+          "when": "resourceScheme == file && !explorerResourceIsFolder && resourceExtname =~ /[.](js|css)$/i",
+          "group": "navigation@90"
         }
       ]
     },
     "commands": [
+      {
+        "command": "convert.addCodeFiles",
+        "title": "convert vscode extension"
+      },
       {
         "command": "convert.openCreateExperiment",
         "title": "Convert: Create Experiment"
@@ -60,6 +90,7 @@
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
+    "test": "node --test tests/*.cjs",
     "pretest": "npm run compile",
     "lint": "eslint src"
   },
@@ -70,6 +101,7 @@
     "@vscode/test-cli": "^0.0.12",
     "@vscode/test-electron": "^2.5.2",
     "eslint": "^9.39.3",
+    "jsdom": "^20.0.3",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.56.1"
   }

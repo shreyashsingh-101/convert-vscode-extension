@@ -1,3 +1,5 @@
+import { History } from "../services/history";
+import { profiles } from "../auth/profiles";
 import * as vscode from "vscode";
 import * as path from "path";
 import { randomBytes } from "crypto";
@@ -26,6 +28,7 @@ import {
 type WebviewLike = Pick<vscode.Webview, "postMessage">;
 
 interface EditorSession {
+  profileId: string;
   sessionId: string;
   accountId: string;
   projectId: string;
@@ -84,6 +87,7 @@ interface NormalizedCreateExperiment {
 
 const SERVER_CONFIGS_KEY = "convertServerConfigs";
 const LAST_SERVER_CONFIG_KEY = "convertLastServerConfigId";
+const editorWindowId = randomBytes(6).toString("hex");
 const editorSessions = new Map<string, EditorSession>();
 const textDecoder = new TextDecoder();
 const textEncoder = new TextEncoder();
@@ -974,7 +978,7 @@ function getDirtyEditorFileNames(session: EditorSession): string[] {
 }
 
 async function closeConvertEditorTabs(): Promise<void> {
-  const convertDir = vscode.Uri.joinPath(getWorkspaceRoot(), ".convert").fsPath;
+  const convertDir = vscode.Uri.joinPath(getWorkspaceRoot(), ".convert", profiles.id, editorWindowId).fsPath;
   const normalizedConvertDir = convertDir.toLowerCase();
   const tabsToClose: vscode.Tab[] = [];
 
@@ -998,11 +1002,13 @@ async function closeConvertEditorTabs(): Promise<void> {
     }
   }
 
-  editorSessions.clear();
+  for (const [key, session] of editorSessions) {
+    if (session.profileId === profiles.id) { editorSessions.delete(key); }
+  }
 }
 
 async function clearConvertTempFiles(): Promise<void> {
-  const convertDir = vscode.Uri.joinPath(getWorkspaceRoot(), ".convert");
+  const convertDir = vscode.Uri.joinPath(getWorkspaceRoot(), ".convert", profiles.id, editorWindowId);
 
   try {
     await vscode.workspace.fs.delete(convertDir, {
@@ -1922,7 +1928,6 @@ export async function handleMessage(
         const oauthToken = await getToken(context);
 
         const selection: ActiveSelectionState = {
-          apiKey: asString(data.apiKey) || null,
           accountId: asString(data.accountId),
           projectId: asString(data.projectId) || null,
           projectName: asString(data.projectName),
@@ -1937,10 +1942,7 @@ export async function handleMessage(
               : "apikey",
         };
 
-        await context.globalState.update("convertConfig", selection);
-        await sessionStore?.updateSelection(selection, {
-          persist: false,
-        });
+        await sessionStore?.updateSelection(selection);
         break;
       }
 
@@ -1989,23 +1991,7 @@ export async function handleMessage(
 
         cancelAuthentication();
         await clearToken(context);
-        const saved =
-          context.globalState.get<Record<string, unknown>>("convertConfig") ??
-          {};
-
-        const selection: ActiveSelectionState = {
-          apiKey: asString(saved.apiKey) || null,
-          accountId: asString(saved.accountId),
-          projectId: asString(saved.projectId) || null,
-          experienceId: asString(saved.experienceId) || null,
-          variationId: asString(saved.variationId) || null,
-          authMode: "apikey",
-        };
-
-        await context.globalState.update("convertConfig", selection);
-        await sessionStore?.updateSelection(selection, {
-          persist: false,
-        });
+        await sessionStore?.updateSelection({authMode: "apikey"});
 
         await webview.postMessage({ command: "oauthLogout" });
         break;
@@ -2057,13 +2043,13 @@ export async function handleMessage(
 
         await clearToken(context);
         await clearClientId(context);
-        await context.globalState.update("convertConfig", undefined);
+        await profiles.set("apiKey", "");
+        await context.workspaceState.update(profiles.key("convertConfig"), undefined);
         await context.workspaceState.update(SERVER_CONFIGS_KEY, undefined);
         await context.workspaceState.update(LAST_SERVER_CONFIG_KEY, undefined);
         await sessionStore?.updateSelection(
           {
             authMode: "apikey",
-            apiKey: null,
             accountId: "",
             projectId: null,
             projectName: "",
@@ -2072,7 +2058,7 @@ export async function handleMessage(
             variationId: null,
             variationName: "",
           },
-          { persist: false },
+          { persist: true },
         );
         fileStore?.clear?.();
         await webview.postMessage({ command: "clearedAll" });
@@ -2320,6 +2306,7 @@ export async function handleMessage(
           sessionId: asString(message.sessionId),
           data: projects,
         });
+        if (!await getToken(context!)) { await profiles.markVerified(true); }
         sessionStore?.cacheProjects(
           asString(message.accountId),
           extractListItems(projects)
@@ -2502,7 +2489,7 @@ export async function handleMessage(
         const code = isGlobal
           ? extractGlobalCode(details)
           : extractCustomCode(details, variationId);
-        const convertDir = vscode.Uri.joinPath(getWorkspaceRoot(), ".convert");
+        const convertDir = vscode.Uri.joinPath(getWorkspaceRoot(), ".convert", profiles.id, editorWindowId);
         const editorBaseName = getEditorBaseName(
           sessionId,
           experienceName,
@@ -2516,6 +2503,7 @@ export async function handleMessage(
         await writeTextFile(cssUri, code.css);
 
         editorSessions.set(sessionId, {
+          profileId: profiles.id,
           sessionId,
           accountId,
           projectId,
@@ -2646,6 +2634,7 @@ export async function handleMessage(
         }
 
         if (
+          session.profileId !== profiles.id ||
           session.accountId !== accountId ||
           session.projectId !== projectId ||
           session.experienceId !== experienceId ||
@@ -2680,30 +2669,7 @@ export async function handleMessage(
           `[Convert] Pushing editor files for session ${sessionId} (${isGlobal ? "global" : `variation ${variationId}`})`,
         );
 
-        if (isGlobal) {
-          await convertApi.updateExperience(
-            token,
-            accountId,
-            projectId,
-            experienceId,
-            {
-              global_js: jsCode,
-              global_css: cssCode,
-            },
-          );
-        } else {
-          await convertApi.updateVariation(
-            token,
-            accountId,
-            projectId,
-            experienceId,
-            variationId,
-            {
-              js: jsCode,
-              css: cssCode,
-            },
-          );
-        }
+        await new History(context!.globalStorageUri.fsPath, {profileId:profiles.id,accountId,projectId,experienceId,variationId}).push(token, {js:jsCode, css:cssCode});
 
         session.js = jsCode;
         session.css = cssCode;
@@ -2730,37 +2696,14 @@ export async function handleMessage(
         }
 
         const { jsFiles, cssFiles } = await collectCodeFiles(files);
-        let jsCode = jsFiles.join("\n\n");
-        let cssCode = cssFiles.join("\n\n");
+        const jsCode = jsFiles.join("\n\n");
+        const cssCode = cssFiles.join("\n\n");
 
         if (!jsCode && !cssCode) {
           throw new Error("No JS or CSS content to upload");
         }
 
-        if (!jsCode || !cssCode) {
-          const existing = extractGlobalCode(
-            await convertApi.getExperienceDetails(
-              token,
-              accountId,
-              projectId,
-              experienceId,
-            ),
-          );
-
-          jsCode = jsCode || existing.js;
-          cssCode = cssCode || existing.css;
-        }
-
-        await convertApi.updateExperience(
-          token,
-          accountId,
-          projectId,
-          experienceId,
-          {
-            global_js: jsCode,
-            global_css: cssCode,
-          },
-        );
+        await new History(context!.globalStorageUri.fsPath, {profileId:profiles.id,accountId,projectId,experienceId,variationId:"global"}).push(token, {js:jsCode || undefined, css:cssCode || undefined});
 
         await webview.postMessage({
           command: "success",
@@ -2799,31 +2742,7 @@ export async function handleMessage(
 
         const { jsFiles, cssFiles } = await collectCodeFiles(files);
 
-        const currentCode =
-          !jsFiles.length || !cssFiles.length
-            ? extractCustomCode(
-                await convertApi.getVariationDetails(
-                  token,
-                  accountId,
-                  projectId,
-                  experienceId,
-                  variationId,
-                ),
-                variationId,
-              )
-            : { js: "", css: "" };
-
-        await convertApi.updateVariation(
-          token,
-          accountId,
-          projectId,
-          experienceId,
-          variationId,
-          {
-            js: jsFiles.length ? jsFiles.join("\n\n") : currentCode.js,
-            css: cssFiles.length ? cssFiles.join("\n\n") : currentCode.css,
-          },
-        );
+        await new History(context!.globalStorageUri.fsPath, {profileId:profiles.id,accountId,projectId,experienceId,variationId}).push(token, {js:jsFiles.length ? jsFiles.join("\n\n") : undefined, css:cssFiles.length ? cssFiles.join("\n\n") : undefined});
 
         await webview.postMessage({
           command: "success",

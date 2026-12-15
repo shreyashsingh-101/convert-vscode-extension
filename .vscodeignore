@@ -18,3 +18,6 @@ node_modules/**
 *.vsix
 out/test/**
 out/**/*.test.js
+
+tests/**
+IMPLEMENTATION.md

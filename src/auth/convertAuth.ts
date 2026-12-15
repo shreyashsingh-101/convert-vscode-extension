@@ -1,3 +1,4 @@
+import { profiles } from "./profiles";
 import * as vscode from "vscode";
 import * as crypto from "crypto";
 
@@ -5,9 +6,6 @@ const REDIRECT_URI =
   "https://shreyashsingh101.github.io/convert-vscode-extension/callback";
 const AUTH_URL = "https://app.convert.com/auth/oauth/authorize";
 const TOKEN_URL = "https://api.convert.com/api/v2/auth/oauth/token";
-const SECRET_TOKEN_STORAGE_KEY = "convert.accessToken";
-const SECRET_ACCOUNTS_STORAGE_KEY = "convert.accounts";
-const SECRET_CLIENT_ID_STORAGE_KEY = "convert.clientId";
 
 class AuthenticationCancelledError extends Error {
   constructor() {
@@ -55,13 +53,13 @@ export async function storeToken(
   context: vscode.ExtensionContext,
   token: string,
 ) {
-  await context.secrets.store(SECRET_TOKEN_STORAGE_KEY, token);
+  await context.secrets.store(profiles.key("accessToken"), token);
 }
 
 export async function getToken(
   context: vscode.ExtensionContext,
 ): Promise<string | undefined> {
-  return context.secrets.get(SECRET_TOKEN_STORAGE_KEY);
+  return profiles.token();
 }
 
 export async function storeClientId(
@@ -71,32 +69,33 @@ export async function storeClientId(
   const trimmed = clientId.trim();
 
   if (trimmed) {
-    await context.secrets.store(SECRET_CLIENT_ID_STORAGE_KEY, trimmed);
+    await context.secrets.store(profiles.key("clientId"), trimmed);
   } else {
-    await context.secrets.delete(SECRET_CLIENT_ID_STORAGE_KEY);
+    await context.secrets.delete(profiles.key("clientId"));
   }
 }
 
 export async function getClientId(
   context: vscode.ExtensionContext,
 ): Promise<string | undefined> {
-  return context.secrets.get(SECRET_CLIENT_ID_STORAGE_KEY);
+  return context.secrets.get(profiles.key("clientId"));
 }
 
 export async function getStoredAccounts(
   context: vscode.ExtensionContext,
 ): Promise<ConvertAccount[]> {
-  const raw = await context.secrets.get(SECRET_ACCOUNTS_STORAGE_KEY);
+  const raw = await context.secrets.get(profiles.key("accounts"));
   return raw ? (JSON.parse(raw) as ConvertAccount[]) : [];
 }
 
 export async function clearToken(context: vscode.ExtensionContext) {
-  await context.secrets.delete(SECRET_TOKEN_STORAGE_KEY);
-  await context.secrets.delete(SECRET_ACCOUNTS_STORAGE_KEY);
+  await profiles.set("expires", "");
+  await context.secrets.delete(profiles.key("accessToken"));
+  await context.secrets.delete(profiles.key("accounts"));
 }
 
 export async function clearClientId(context: vscode.ExtensionContext) {
-  await context.secrets.delete(SECRET_CLIENT_ID_STORAGE_KEY);
+  await context.secrets.delete(profiles.key("clientId"));
 }
 
 export function isAuthenticationInProgress(): boolean {
@@ -230,8 +229,10 @@ export async function authenticate(
   const token = await tokenPromise;
 
   await storeToken(context, token.access_token);
-  await context.secrets.store(
-    SECRET_ACCOUNTS_STORAGE_KEY,
+  const expires = Number(token.expires_at);
+  await profiles.set("expires", expires ? String(expires < 1e12 ? expires * 1000 : expires) : "");
+  await profiles.set("apiKey", "");
+  await context.secrets.store(profiles.key("accounts"),
     JSON.stringify(token.scope?.accounts ?? []),
   );
 

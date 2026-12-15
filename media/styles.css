@@ -707,6 +707,7 @@ hr {
 
 /* ── File List ──────────────────────────────── */
 
+#codeDrop { margin-bottom: 6px; }
 .files-list {
   border: 1px solid var(--vscode-panel-border);
   border-radius: 4px;

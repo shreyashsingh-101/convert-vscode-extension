@@ -2,7 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
-## [0.0.9] - Latest
+## [0.0.10] - Preview
+
+- Added a multi-file picker, Explorer's Add to Convert action and a temporary native drop target. Direct Shift-drop remains available on compatible VS Code builds.
+- Keep the upload file list synced with the displayed code tab.
+
+## [0.0.9]
 
 ### Added
 

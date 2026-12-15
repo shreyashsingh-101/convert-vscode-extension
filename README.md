@@ -2,6 +2,10 @@
 
 Convert VSCode Extension is a Visual Studio Code workflow for working with Convert experiments without leaving the editor. It supports direct JS/CSS pushes, image uploads, experiment creation, local AB Codeflame server config management, and an embedded MCP server that AI clients can use through the `ABTest Extension` endpoint.
 
+## v0.0.10 preview
+
+Add local JS and CSS from the code tab. **Drop files** opens a temporary native drop target for desktop versions that [block direct webview drops](https://github.com/microsoft/vscode/issues/339036).
+
 ## What's New in v0.0.9
 
 - Added a full **Create Experiment** wizard with guided steps for basic info, locations, audiences, goals, variations, and review.
@@ -31,8 +35,10 @@ Convert VSCode Extension is a Visual Studio Code workflow for working with Conve
 1. Enter an API key and account ID, or save a Convert OAuth client ID and log in with Convert.
 2. Click **Load Projects**.
 3. Select a project, experiment, and variation.
-4. Drag `.js` or `.css` files into the extension drop zone, or open the editor workflow.
+4. With Explorer and Convert visible side by side, drag local `.js` or `.css` files from Explorer onto **Drop JS / CSS here** without Shift. If the target does not appear, click **Drop files** first. You can also use **Browse files** or right-click selected files in Explorer and choose **Add to Convert**.
 5. Click **Push to Convert**.
+
+VS Code Settings → **Convert: File Drop Mode** controls the native target. Choose `automatic` for Explorer focus, `always` to keep it visible on code tabs, or `manual` for the button-only workflow. VS Code controls the view's position and may remember an earlier layout.
 
 ### Create an Experiment
 

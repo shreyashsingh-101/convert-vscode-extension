@@ -1,3 +1,6 @@
+import { profiles } from "../../auth/profiles";
+import { guidance, memoryTools, Memory } from "../memory";
+import { Coordinator } from "./coordinator";
 import * as http from "http";
 import * as vscode from "vscode";
 import { getMcpTools, executeMcpTool } from "./tools";
@@ -20,8 +23,8 @@ const MCP_SERVER_NAME = "ABTest Extension";
 const MCP_OUTPUT_NAME = `${MCP_SERVER_NAME} MCP`;
 
 export class EmbeddedMcpServer {
-  private server?: http.Server;
-  private port?: number;
+  private coordinator?: Coordinator;
+  private port = vscode.workspace.getConfiguration("convert").get<number>("mcpPort", 8765);
   private readonly output = vscode.window.createOutputChannel(MCP_OUTPUT_NAME);
 
   constructor(
@@ -30,90 +33,43 @@ export class EmbeddedMcpServer {
   ) {}
 
   async start() {
-    const state = this.sessionStore.getMcpState();
-    if (state.enabled === false) {
-      this.log("MCP server is disabled in state; skipping startup.");
-      return;
-    }
-
-    if (this.server?.listening) {
-      return;
-    }
-
-    const preferredPort = state.port && state.port > 0 ? state.port : 8765;
-    const ports = [
-      preferredPort,
-      preferredPort + 1,
-      preferredPort + 2,
-      preferredPort + 3,
-      preferredPort + 4,
-      preferredPort + 5,
-    ];
-
-    for (const candidate of ports) {
-      try {
-        await this.listen(candidate);
-        await this.sessionStore.updateMcpState({
-          running: true,
-          port: candidate,
-          endpoint: `http://localhost:${candidate}/mcp`,
-          healthUrl: `http://localhost:${candidate}/health`,
-          lastError: "",
-          configText: this.buildConfigText(candidate),
-          healthStatus: "checking",
-          transportOk: false,
-          toolsOk: false,
-          sessionToolOk: false,
-          lastCheckError: "",
-          enabled: true,
+    if (this.coordinator) { return; }
+    const port = this.port;
+    const coordinator = new Coordinator(this.context.globalStorageUri.fsPath, port,
+      (req, res) => { void this.handleRequest(req, res); },
+      () => ({ workspace: vscode.workspace.name, ...this.sessionStore.getSelection() }),
+      async (tool,args) => {
+        if (memoryTools.some(item=>item.name===tool)) {
+          return profiles.run(async () => {
+            const memory = new Memory(this.context.globalStorageUri.fsPath, this.sessionStore.getSelection(),
+              await profiles.sensitiveValues());
+            return memory.call(tool,args);
+          });
+        }
+        if (tool === "list_profiles") { return {profiles:await profiles.list()}; }
+        return executeMcpTool(tool,args);
+      }, error => {
+        const state = this.sessionStore.getMcpState();
+        if (state.running === !error && state.lastError === (error ?? "")) { return; }
+        this.log(error || "Shared MCP available on " + port);
+        void this.sessionStore.updateMcpState({
+          running: !error, port, endpoint: "http://localhost:" + port + "/mcp",
+          healthUrl: "http://localhost:" + port + "/health",
+          configText: this.buildConfigText(port), enabled: true,
+          lastError: error ?? "", lastCheckError: error ?? "",
+          healthStatus: error ? "offline" : "checking",
         });
-        this.log(`MCP server started on port ${candidate}.`);
-        await this.checkHealth();
-        return;
-      } catch (error: unknown) {
-        const message = error instanceof Error ? error.message : String(error);
-        this.log(`Port ${candidate} unavailable: ${message}`);
-      }
-    }
-
-    const lastError = "Unable to find a free local port for the MCP server.";
-    await this.sessionStore.updateMcpState({
-      running: false,
-      lastError,
-      enabled: true,
-    });
-    throw new Error(lastError);
+        if (!error) { void this.checkHealth(); }
+      });
+    this.coordinator = coordinator;
+    await coordinator.start();
   }
 
   async stop() {
-    if (!this.server) {
-      await this.sessionStore.updateMcpState({
-        running: false,
-      });
-      return;
-    }
-
-    await new Promise<void>((resolve, reject) => {
-      this.server?.close((error) => {
-        if (error) {
-          reject(error);
-          return;
-        }
-
-        resolve();
-      });
-    });
-
-    this.log("MCP server stopped.");
-    this.server = undefined;
-    this.port = undefined;
-    await this.sessionStore.updateMcpState({
-      running: false,
-      healthStatus: "offline",
-      transportOk: false,
-      toolsOk: false,
-      sessionToolOk: false,
-    });
+    const coordinator = this.coordinator;
+    this.coordinator = undefined;
+    await coordinator?.stop();
+    await this.sessionStore.updateMcpState({running: false, healthStatus: "offline"});
   }
 
   async restart() {
@@ -128,13 +84,13 @@ export class EmbeddedMcpServer {
 
   getConfigText() {
     const state = this.sessionStore.getMcpState();
-    return state.configText || this.buildConfigText(state.port ?? 8765);
+    return state.configText || this.buildConfigText(this.port);
   }
 
   async checkHealth() {
-    const port = this.port ?? this.sessionStore.getMcpState().port;
+    const port = this.port;
 
-    if (!port || !this.server?.listening) {
+    if (!this.sessionStore.getMcpState().running) {
       await this.sessionStore.updateMcpState({
         running: false,
         healthStatus: "offline",
@@ -196,7 +152,7 @@ export class EmbeddedMcpServer {
           method: "tools/call",
           params: {
             name: "get_active_session",
-            arguments: {},
+            arguments: { windowId: this.coordinator?.id },
           },
         }),
       });
@@ -205,7 +161,8 @@ export class EmbeddedMcpServer {
         throw new Error(`get_active_session returned ${sessionToolResponse.status}.`);
       }
 
-      await sessionToolResponse.json();
+      const check = await sessionToolResponse.json() as { error?: {message:string} };
+      if (check.error) { throw Error(check.error.message); }
 
       await this.sessionStore.updateMcpState({
         running: true,
@@ -252,39 +209,14 @@ export class EmbeddedMcpServer {
     );
   }
 
-  private listen(port: number) {
-    this.server = http.createServer((request, response) => {
-      void this.handleRequest(request, response);
-    });
-
-    return new Promise<void>((resolve, reject) => {
-      this.server?.once("error", reject);
-      this.server?.listen(port, "0.0.0.0", () => {
-        this.server?.off("error", reject);
-        this.port = port;
-        resolve();
-      });
-    });
-  }
-
   private async handleRequest(
     request: http.IncomingMessage,
     response: http.ServerResponse,
   ) {
-    if (!this.isLocalRequest(request)) {
+    if (!this.isLocalRequest(request) || request.headers.origin || !/^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(request.headers.host ?? "")) {
       this.writeJson(response, 403, {
         error: "Local connections only",
       });
-      return;
-    }
-
-    response.setHeader("Access-Control-Allow-Origin", "*");
-    response.setHeader("Access-Control-Allow-Headers", "Content-Type");
-    response.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
-
-    if (request.method === "OPTIONS") {
-      response.writeHead(204);
-      response.end();
       return;
     }
 
@@ -293,6 +225,8 @@ export class EmbeddedMcpServer {
     if (request.method === "GET" && requestUrl === "/health") {
       this.writeJson(response, 200, {
         ok: true,
+        owner: this.coordinator?.id,
+        proof: this.coordinator?.proof(String(request.headers["x-convert-check"])),
         running: true,
         port: this.port,
       });
@@ -360,6 +294,7 @@ export class EmbeddedMcpServer {
           id: payload.id ?? null,
           result: {
             protocolVersion: "2024-11-05",
+            instructions: guidance + " Use list_sessions and specify windowId when multiple windows are open.",
             capabilities: {
               tools: {},
               resources: {},
@@ -392,7 +327,7 @@ export class EmbeddedMcpServer {
           jsonrpc: "2.0",
           id: payload.id ?? null,
           result: {
-            tools: getMcpTools(),
+            tools: [{name: "list_sessions", description: "List active Convert windows and their windowIds.", inputSchema: {type: "object", properties: {}}}, ...[...getMcpTools(), ...memoryTools, {name:"list_profiles",description:"List named connections without keys.",inputSchema:{type:"object",properties:{}}}].map(tool => ({...tool, inputSchema: {...tool.inputSchema, properties: {...(tool.inputSchema.properties as object), windowId: {type: "string", description: "Required when multiple windows exist. Use list_sessions."}}}}))],
           },
         };
 
@@ -411,6 +346,7 @@ export class EmbeddedMcpServer {
           id: payload.id ?? null,
           result: {
             resources: [
+              {uri:"convert://memory/guide", name:"Memory use", mimeType:"text/plain"},
               {
                 uri: "convert://docs/api-v2",
                 name: "Convert API v2 quick reference",
@@ -432,6 +368,7 @@ export class EmbeddedMcpServer {
 
       case "resources/read": {
         const uri = typeof payload.params?.uri === "string" ? payload.params.uri : "";
+        if (uri === "convert://memory/guide") { return {jsonrpc:"2.0", id:payload.id ?? null, result:{contents:[{uri,mimeType:"text/plain",text:guidance}]}}; }
         if (uri !== "convert://docs/api-v2") {
           return {
             jsonrpc: "2.0",
@@ -471,7 +408,7 @@ export class EmbeddedMcpServer {
 
         let toolResult: unknown;
         try {
-          toolResult = await executeMcpTool(toolName, args);
+          toolResult = await this.coordinator?.route(toolName, args);
         } catch (error: unknown) {
           const message = error instanceof Error ? error.message : String(error);
           if (message.startsWith("Unknown MCP tool:")) {

@@ -1,3 +1,4 @@
+import { profiles } from "./auth/profiles";
 import * as vscode from "vscode";
 import { readFileSync } from "fs";
 import {
@@ -12,6 +13,8 @@ import {
   getToken,
 } from "./auth/convertAuth";
 import { CreateExperimentPanel } from "./panels/createExperiment/panel";
+import { resolveCodeFiles } from "./services/session/codeFiles";
+import { NativeDrop } from "./services/session/nativeDrop";
 import { FileStore } from "./services/session/fileStore";
 import {
   ActiveSelectionState,
@@ -20,69 +23,33 @@ import {
 import { registerConvertCommands } from "./commands/convertCommands";
 import { EmbeddedMcpServer } from "./services/mcp/server";
 
-class DropTreeProvider
-  implements
-    vscode.TreeDataProvider<vscode.TreeItem>,
-    vscode.TreeDragAndDropController<vscode.TreeItem>
-{
-  readonly dragMimeTypes: string[] = [];
-  readonly dropMimeTypes: string[] = ["text/uri-list"];
-
-  constructor(private store: FileStore) {}
-
-  getTreeItem(element: vscode.TreeItem): vscode.TreeItem {
-    return element;
-  }
-
-  getChildren(): vscode.TreeItem[] {
-    return [new vscode.TreeItem("Drop JS/CSS files here")];
-  }
-
-  async handleDrop(
-    _target: vscode.TreeItem | undefined,
-    dataTransfer: vscode.DataTransfer,
-  ) {
-    const raw = dataTransfer.get("text/uri-list");
-
-    if (!raw) {
-      return;
-    }
-
-    const uris = (raw.value as string)
-      .split("\n")
-      .map((s) => s.trim())
-      .filter(Boolean)
-      .map((s) => vscode.Uri.parse(s));
-
-    const valid: vscode.Uri[] = [];
-    const invalid: string[] = [];
-
-    for (const uri of uris) {
-      const path = uri.fsPath.toLowerCase();
-
-      if (path.endsWith(".js") || path.endsWith(".css")) {
-        valid.push(uri);
-      } else {
-        invalid.push(uri.fsPath);
-      }
-    }
-
-    if (invalid.length) {
-      vscode.window.showWarningMessage(
-        `Only JS/CSS allowed. Ignored: ${invalid
-          .map((p) => p.split(/[\\/]/).pop())
-          .join(", ")}`,
-      );
-    }
-
-    if (valid.length) {
-      this.store.add(valid);
-    }
-  }
-}
-
 class SidebarProvider implements vscode.WebviewViewProvider {
   private view?: vscode.WebviewView;
+  private ready = false;
+  private pendingPaths: string[] = [];
+
+  async addFromExplorer(resource?: vscode.Uri, selected?: vscode.Uri[]) {
+    const uris = selected?.length ? selected : [resource ?? vscode.window.activeTextEditor?.document.uri];
+    const paths = uris.filter((uri): uri is vscode.Uri => uri?.scheme === "file")
+      .map(uri => uri.fsPath);
+    if (!paths.length) {
+      void vscode.window.showWarningMessage("Select local JS or CSS files in Explorer.");
+      return;
+    }
+    await vscode.commands.executeCommand("convertSidebar.focus");
+    this.pendingPaths.push(...paths);
+    await this.flushExplorerFiles();
+  }
+
+  private async flushExplorerFiles() {
+    if (!this.view || !this.ready || !this.pendingPaths.length) {
+      return;
+    }
+    const paths = this.pendingPaths.splice(0);
+    if (!await this.view.webview.postMessage({ type: "explorerFiles", paths })) {
+      void vscode.window.showWarningMessage("Convert sidebar unavailable. Please add the files again.");
+    }
+  }
 
   constructor(
     private extensionUri: vscode.Uri,
@@ -90,7 +57,11 @@ class SidebarProvider implements vscode.WebviewViewProvider {
     private context: vscode.ExtensionContext,
     private sessionStore: SessionStore,
   ) {
-    store.onChange((uris) => this.pushFiles(uris));
+    new NativeDrop(context, async paths => {
+      await vscode.commands.executeCommand("convertSidebar.focus");
+      this.pendingPaths.push(...paths);
+      await this.flushExplorerFiles();
+    });
     sessionStore.onDidChangeSelection((selection) => {
       void this.pushSelection(selection);
     });
@@ -104,37 +75,87 @@ class SidebarProvider implements vscode.WebviewViewProvider {
 
   resolveWebviewView(view: vscode.WebviewView) {
     this.view = view;
+    this.ready = false;
+    view.onDidDispose(() => {
+      if (this.view === view) {
+        this.view = undefined;
+        this.ready = false;
+        this.pendingPaths = [];
+      }
+    });
 
     view.webview.options = {
       enableScripts: true,
       localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, "media")],
     };
 
-    view.webview.html = this.getHtml(view.webview);
-
-    setTimeout(() => {
-      void this.restoreState(view.webview);
-    }, 100);
-
-    view.webview.onDidReceiveMessage((msg) => {
-      if (msg.type === "remove") {
-        this.store.remove(msg.fsPath);
+    view.webview.onDidReceiveMessage(async (msg) => {
+      if (msg.profileId !== profiles.id) { return; }
+      try {
+      if (msg.type === "connection") {
+        await this.connection(msg.action, msg.value ?? ""); return;
+      }
+      if (msg.type === "credential") {
+        await profiles.run(async () => {
+          await profiles.set("apiKey", msg.value.trim());
+          await profiles.markVerified(false);
+          await this.sendProfiles();
+        }); return;
+      }
+      if (msg.type === "sidebarReady") {
+        void this.restoreState(view.webview);
+        return;
+      }
+      if (msg.type === "sidebarRestored") {
+        this.ready = true;
+        void this.flushExplorerFiles();
+        return;
+      }
+      if (msg.type === "addCodeFiles") {
+        void this.addCodeFiles(msg).catch((error) => vscode.window.showErrorMessage(String(error)));
         return;
       }
 
-      if (msg.type === "clear") {
-        this.store.clear();
+      if (msg.type === "syncCodeFiles") {
+        this.store.replace(msg.paths.map((path: string) => vscode.Uri.file(path)));
         return;
       }
 
-      void handleMessage(
+      await profiles.run(() => handleMessage(
         msg,
         view.webview,
         this.store,
         this.context,
         this.sessionStore,
-      );
+      ));
+      if (["getProjects","oauthLogin","oauthLogout","saveClientId","clearAll"].includes(msg.command)) { await this.sendProfiles(); }
+      } catch (error) { void vscode.window.showErrorMessage(String(error)); await this.sendProfiles(); }
     });
+    view.webview.html = this.getHtml(view.webview);
+  }
+
+  private async sendProfiles() {
+    await this.view?.webview.postMessage({type:"connections", items: await profiles.list(), hasKey: !!await profiles.get("apiKey")});
+  }
+
+  private async connection(action:string, value:string) {
+    const current = (await profiles.list()).find(p => p.active);
+    if (action === "add" || action === "rename") {
+      value = await vscode.window.showInputBox({prompt:"Connection name", value:action === "rename" ? current?.name : ""}) ?? "";
+      if (!value.trim()) { return; }
+    }
+    if (action === "delete" && !await vscode.window.showWarningMessage("Delete connection " + current?.name + " and its saved credentials?", {modal:true}, "Delete")) { return; }
+    if (action === "switch" && value === profiles.id) { return; }
+    if (action !== "rename" && CreateExperimentPanel.isOpen()) {
+      throw Error("Close the experiment wizard before changing connections.");
+    }
+    await profiles.change(action,value);
+    if (action === "rename") { await this.sendProfiles(); return; }
+    this.store.clear();
+    this.sessionStore.reset();
+    this.ready = false;
+    this.pendingPaths = [];
+    if (this.view) { this.view.webview.html = this.getHtml(this.view.webview); }
   }
 
   private async pushSelection(selection: ActiveSelectionState) {
@@ -144,9 +165,23 @@ class SidebarProvider implements vscode.WebviewViewProvider {
     });
   }
 
-  private pushFiles(uris: vscode.Uri[]) {
-    this.view?.webview.postMessage({
+  private async addCodeFiles(msg: { target: string; paths?: string[] }) {
+    const candidates = msg.paths ?? (await vscode.window.showOpenDialog({
+      canSelectMany: true,
+      canSelectFolders: false,
+      filters: { "JavaScript and CSS": ["js", "css"] },
+      openLabel: "Add to Convert",
+    }))?.map((uri) => uri.toString());
+    if (!candidates) {
+      return;
+    }
+
+    const { paths, skipped } = await resolveCodeFiles(candidates);
+    const uris = paths.map((path) => vscode.Uri.file(path));
+    await this.view?.webview.postMessage({
       type: "files",
+      target: msg.target,
+      skipped,
       files: uris.map((u) => ({
         fsPath: u.fsPath,
         name: u.fsPath.split(/[\\/]/).pop(),
@@ -155,6 +190,7 @@ class SidebarProvider implements vscode.WebviewViewProvider {
   }
 
   private async restoreState(webview: vscode.Webview) {
+    await this.sendProfiles();
     const saved = this.sessionStore.getSelection();
     const oauthToken = await getToken(this.context);
     const clientId = await getClientId(this.context);
@@ -219,21 +255,15 @@ class SidebarProvider implements vscode.WebviewViewProvider {
     html = html.replace("{{scriptUri}}", scriptUri.toString());
     html = html.replace("{{styleUri}}", styleUri.toString());
 
-    return html;
+    return html.replace("{{profileId}}", profiles.id);
   }
 }
 
-export function activate(context: vscode.ExtensionContext) {
+export async function activate(context: vscode.ExtensionContext) {
+  await profiles.initialize(context);
   const store = new FileStore();
   const sessionStore = new SessionStore(context);
   const mcpServer = new EmbeddedMcpServer(sessionStore, context);
-  const dropProvider = new DropTreeProvider(store);
-
-  const treeView = vscode.window.createTreeView("convertDropZone", {
-    treeDataProvider: dropProvider,
-    dragAndDropController: dropProvider,
-  });
-
   const sidebar = new SidebarProvider(
     context.extensionUri,
     store,
@@ -250,12 +280,13 @@ export function activate(context: vscode.ExtensionContext) {
   });
 
   context.subscriptions.push(
+    vscode.commands.registerCommand("convert.addCodeFiles",
+      (resource?: vscode.Uri, selected?: vscode.Uri[]) => sidebar.addFromExplorer(resource, selected)),
     vscode.window.registerWebviewViewProvider("convertSidebar", sidebar, {
       webviewOptions: {
         retainContextWhenHidden: true,
       },
     }),
-    treeView,
   );
 
   context.subscriptions.push(

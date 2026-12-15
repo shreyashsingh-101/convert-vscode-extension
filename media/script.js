@@ -1,4 +1,31 @@
-const vscode = acquireVsCodeApi();
+const host = acquireVsCodeApi();
+const profileId = document.body.dataset.profile;
+let hasStoredKey = false;
+const previous = host.getState();
+const stateByProfile = previous?.profiles || {};
+if (previous?.sessions && profileId === "default") {
+  const {apiKey, clientId, ...safe} = previous;
+  stateByProfile.default = safe;
+}
+const vscode = {
+  getState: () => stateByProfile[profileId],
+  setState: state => {
+    stateByProfile[profileId] = state;
+    host.setState({profiles:stateByProfile});
+  },
+  postMessage: msg => host.postMessage({...msg, profileId}),
+};
+const initialSession = vscode.getState()?.sessions?.length;
+const profileList = document.getElementById("profileList");
+profileList.onchange = () => {
+  const value = profileList.value;
+  profileList.value = profileId;
+  vscode.postMessage({type:"connection", action:"switch", value});
+};
+document.getElementById("profileActions").onclick = event => {
+  const action = event.target.dataset.action;
+  if (action) vscode.postMessage({type:"connection",action});
+};
 
 const GLOBAL_VARIATION_ID = "global";
 const IMAGE_UPLOAD_SESSION_ID = "__imageUpload";
@@ -134,7 +161,7 @@ function getActiveSession() {
   let session = sessions.find((item) => item.sessionId === activeSessionId);
   if (!session) {
     session = sessions[0];
-    if (!isImageUploadActive() && !isServerActive()) {
+    if (!isImageUploadActive() && !isServerActive() && !isMcpActive()) {
       activeSessionId = session.sessionId;
     }
   }
@@ -146,7 +173,6 @@ function saveWebviewState() {
   vscode.setState({
     authMode,
     accounts,
-    clientId,
     sessions,
     activeSessionId,
     uploadFileMemory,
@@ -154,7 +180,6 @@ function saveWebviewState() {
     serverState,
     mcpState,
     oauthLoginPending: authMode !== "oauth" ? oauthLoginPending : false,
-    apiKey: get("apiKey"),
   });
 }
 
@@ -165,7 +190,6 @@ function saveConfig() {
   vscode.postMessage({
     command: "saveConfig",
     data: {
-      apiKey: authMode === "apikey" ? get("apiKey") : null,
       accountId: session.accountId,
       projectId: session.projectId,
       projectName: session.projectName || "",
@@ -199,7 +223,7 @@ function initSessions() {
     loadedServerConfigName = serverState.name || "";
     isServerConfigDropdownOpen = false;
     serverConfigSearchTerm = "";
-    set("apiKey", saved.apiKey || "");
+    set("apiKey", "");
   } else {
     nextSessionNumber = 1;
     sessions = [createSession()];
@@ -387,6 +411,8 @@ function renderSession() {
       collapseWhenSelected: Boolean(session.variationId),
     });
     renderFiles(getSessionFiles(session));
+  } else {
+    vscode.postMessage({ type: "syncCodeFiles", paths: [] });
   }
 
   renderActiveSummary();
@@ -574,12 +600,9 @@ function restoreUploadedFiles(session) {
 }
 
 function clearSessionFiles(session) {
-  getSessionFiles(session).forEach((file) => {
-    vscode.postMessage({ type: "remove", fsPath: file.fsPath });
-  });
-
   session.jsFiles = [];
   session.cssFiles = [];
+  if (session.sessionId === activeSessionId) renderFiles([]);
 }
 
 function clearSessionEditor(session, closeEditors = true) {
@@ -779,7 +802,7 @@ function handleAuthBtn() {
 function getAuthPayload() {
   if (authMode === "apikey") {
     const apiKey = get("apiKey");
-    if (!apiKey) {
+    if (!apiKey && !hasStoredKey) {
       showToast("API Key required", "error");
       return null;
     }
@@ -1082,7 +1105,7 @@ function selectVariation(id) {
 function validateSelection() {
   const session = getActiveSession();
 
-  if (authMode === "apikey" && !get("apiKey")) {
+  if (authMode === "apikey" && !get("apiKey") && !hasStoredKey) {
     return "API Key required";
   }
   if (!session.accountId) {
@@ -2268,29 +2291,51 @@ function clearAllServerConfigs() {
   vscode.postMessage({ command: "clearAllServerConfigs" });
 }
 
+function codeTarget() {
+  const session = sessions.find((item) => item.sessionId === activeSessionId);
+  return session && JSON.stringify([profileId, session.sessionId, session.accountId, session.projectId,
+    session.experienceId, session.variationId]);
+}
+
+document.getElementById("codeDrop").addEventListener("click", () => {
+  if (codeTarget()) vscode.postMessage({ type: "addCodeFiles", target: codeTarget() });
+});
 window.addEventListener("message", ({ data }) => {
-  if (data.type === "files") {
-    if (isImageUploadActive() || isServerActive()) {
+  if (data.type === "connections") {
+    hasStoredKey = data.hasKey;
+    const input = document.getElementById("apiKey");
+    input.placeholder = hasStoredKey ? "Saved key · enter to replace" : "API_KEY:API_SECRET";
+    profileList.replaceChildren(...data.items.map(item => {
+      const label = [item.name, item.method, item.status].filter(Boolean).join(" · ");
+      return new Option(label, item.id, item.active, item.active);
+    }));
+    return;
+  }
+  if (data.type === "explorerFiles") {
+    const target = codeTarget();
+    if (!target) {
+      showToast("Select a code tab first, then use convert vscode extension again.", "error");
       return;
     }
-
+    vscode.postMessage({ type: "addCodeFiles", target, paths: data.paths });
+    return;
+  }
+  if (data.type === "files") {
+    if (data.target !== codeTarget()) {
+      showToast("Selection changed. Add files again.", "error");
+      return;
+    }
+    if (!data.files.length) {
+      showToast("No local JS/CSS files found. Try Browse files.", "error");
+      return;
+    }
     const session = getActiveSession();
-    const existing = new Set(getSessionFiles(session).map((file) => file.fsPath));
-
-    (data.files || []).forEach((file) => {
-      if (existing.has(file.fsPath)) {
-        return;
-      }
-
-      if (file.fsPath.toLowerCase().endsWith(".js")) {
-        session.jsFiles.push(file);
-      } else if (file.fsPath.toLowerCase().endsWith(".css")) {
-        session.cssFiles.push(file);
-      }
-    });
-
+    const files = new Map(getSessionFiles(session).map((file) => [file.fsPath, file]));
+    for (const file of data.files) files.set(file.fsPath, file);
+    Object.assign(session, splitFilesByType([...files.values()]));
     renderFiles(getSessionFiles(session));
     saveConfig();
+    if (data.skipped) showToast("Skipped unsupported or unavailable files.", "error");
     return;
   }
 
@@ -2299,21 +2344,25 @@ window.addEventListener("message", ({ data }) => {
       const restored = data.data || {};
       const savedState = vscode.getState();
 
-      authMode = savedState?.authMode || restored.authMode || "apikey";
+      authMode = restored.authMode || "apikey";
       accounts = restored.accounts || savedState?.accounts || [];
       clientId = restored.clientId || savedState?.clientId || "";
       mcpState = restored.mcp || savedState?.mcpState || mcpState;
 
-      if (!savedState?.sessions?.length && restored.accountId) {
+      if (!initialSession && restored.accountId) {
         const session = getActiveSession();
         session.accountId = restored.accountId || "";
         session.projectId = restored.projectId || null;
         session.experienceId = restored.experienceId || null;
         session.variationId = restored.variationId || null;
+        session.projectName = restored.projectName || "";
+        session.experienceName = restored.experienceName || "";
+        session.variationName = restored.variationName || "";
       }
 
-      set("apiKey", authMode === "apikey" ? restored.apiKey || savedState?.apiKey || "" : "");
+      set("apiKey", "");
       renderSession();
+      vscode.postMessage({ type: "sidebarRestored" });
       break;
     }
 
@@ -2950,10 +2999,11 @@ function renderDropdown(id, items, onSelect, options = {}) {
 }
 
 function renderFiles(files) {
+  vscode.postMessage({ type: "syncCodeFiles", paths: files.map((file) => file.fsPath) });
   const list = document.getElementById("filesList");
 
   if (!files.length) {
-    list.innerHTML = '<div class="no-files">Drag files into drop zone below</div>';
+    list.innerHTML = '<div class="no-files">No files selected</div>';
     return;
   }
 
@@ -2997,7 +3047,6 @@ function removeFile(fsPath) {
   const session = getActiveSession();
   session.jsFiles = session.jsFiles.filter((file) => file.fsPath !== fsPath);
   session.cssFiles = session.cssFiles.filter((file) => file.fsPath !== fsPath);
-  vscode.postMessage({ type: "remove", fsPath });
   renderFiles(getSessionFiles(session));
   saveConfig();
 }
@@ -3037,7 +3086,10 @@ function confirmSubmit() {
   closeModal();
 }
 
-document.getElementById("apiKey").addEventListener("input", saveConfig);
+document.getElementById("apiKey").addEventListener("change", event => {
+  vscode.postMessage({type:"credential", value:event.target.value});
+  saveConfig();
+});
 document.getElementById("accountId").addEventListener("input", () => {
   if (isServerActive()) {
     return;
@@ -3132,3 +3184,4 @@ window.clearCurrentServerConfig = clearCurrentServerConfig;
 window.clearAllServerConfigs = clearAllServerConfigs;
 
 initSessions();
+vscode.postMessage({ type: "sidebarReady" });
