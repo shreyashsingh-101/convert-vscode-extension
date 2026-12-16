@@ -18,6 +18,24 @@ export interface ActiveSelectionState {
   variationName?: string;
 }
 
+// Changing a parent invalidates inherited child IDs and display names.
+export function resolveSelection(current: ActiveSelectionState, patch: Partial<ActiveSelectionState> = {}) {
+  const next = { ...current };
+  let changed = false;
+  for (const field of ["accountId", "projectId", "experienceId", "variationId"] as const) {
+    if (patch[field] !== undefined) {
+      changed ||= patch[field] !== current[field];
+    } else if (changed) {
+      delete next[field];
+    }
+    if (changed && field !== "accountId") {
+      const name = field === "projectId" ? "projectName" : field === "experienceId" ? "experienceName" : "variationName";
+      next[name] = "";
+    }
+  }
+  return { ...next, ...patch };
+}
+
 export interface MpcServerStatusState {
   enabled: boolean;
   running: boolean;
@@ -64,10 +82,14 @@ export class SessionStore {
     this.reset();
   }
 
-  reset() {
+  clearCaches() {
     this.projectCache.clear();
     this.experienceCache.clear();
     this.variationCache.clear();
+  }
+
+  reset() {
+    this.clearCaches();
     const initial = profiles.id === "default" ?
       this.context.globalState.get<ActiveSelectionState>("convert.initialSelection") : undefined;
     this.selection = {authMode:"apikey", ...(this.context.workspaceState.get<ActiveSelectionState>(profiles.key(CONFIG_KEY)) ?? initial), profileId:profiles.id};
@@ -87,8 +109,7 @@ export class SessionStore {
     options?: { persist?: boolean; emit?: boolean },
   ) {
     this.selection = {
-      ...this.selection,
-      ...patch,
+      ...resolveSelection(this.selection, patch),
       profileId: profiles.id,
     };
 
@@ -132,27 +153,27 @@ export class SessionStore {
     return [...(this.projectCache.get(accountId) ?? [])];
   }
 
-  cacheExperiences(projectId: string, items: SelectOption[]) {
+  cacheExperiences(accountId: string, projectId: string, items: SelectOption[]) {
     if (!projectId) {
       return;
     }
 
-    this.experienceCache.set(projectId, items);
+    this.experienceCache.set(JSON.stringify([accountId, projectId]), items);
   }
 
-  getExperiences(projectId: string): SelectOption[] {
-    return [...(this.experienceCache.get(projectId) ?? [])];
+  getExperiences(accountId: string, projectId: string): SelectOption[] {
+    return [...(this.experienceCache.get(JSON.stringify([accountId, projectId])) ?? [])];
   }
 
-  cacheVariations(experienceId: string, items: SelectOption[]) {
+  cacheVariations(accountId: string, projectId: string, experienceId: string, items: SelectOption[]) {
     if (!experienceId) {
       return;
     }
 
-    this.variationCache.set(experienceId, items);
+    this.variationCache.set(JSON.stringify([accountId, projectId, experienceId]), items);
   }
 
-  getVariations(experienceId: string): SelectOption[] {
-    return [...(this.variationCache.get(experienceId) ?? [])];
+  getVariations(accountId: string, projectId: string, experienceId: string): SelectOption[] {
+    return [...(this.variationCache.get(JSON.stringify([accountId, projectId, experienceId])) ?? [])];
   }
 }

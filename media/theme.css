@@ -1,0 +1,124 @@
+body[data-theme]:not([data-theme="classic"]) {
+  --convert-border: var(--vscode-contrastBorder, var(--vscode-panel-border));
+  font-family: var(--vscode-font-family);
+  padding: 12px;
+}
+body[data-theme]:not([data-theme="classic"]) :is(button, input, select, textarea) {
+  border: 1px solid var(--convert-border);
+  border-radius: var(--control-radius, 6px);
+  padding: 4px 8px;
+}
+body[data-theme]:not([data-theme="classic"]) :is(.connections, .editor-status, .wizard-content) {
+  background: var(--vscode-sideBar-background);
+  border: 1px solid var(--convert-border);
+  border-radius: 8px;
+  padding: 8px;
+}
+
+body[data-theme]:not([data-theme="classic"]) {
+  --convert-accent: var(--convert-highlight, var(--vscode-focusBorder));
+  --convert-surface: var(--vscode-editor-background);
+  --convert-gap: 8px;
+  background: var(--convert-surface);
+}
+body[data-theme]:not([data-theme="classic"]) .title-row {
+  flex-wrap: wrap;
+  margin-bottom: var(--convert-gap);
+  padding-block: 6px;
+  border-bottom: 2px solid var(--convert-accent);
+}
+body[data-theme]:not([data-theme="classic"]) .connections {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  gap: 5px var(--convert-gap);
+  margin-bottom: var(--convert-gap);
+}
+body[data-theme]:not([data-theme="classic"]) .connections :is(label, select, .compact-actions) {
+  grid-column: 1 / -1;
+}
+body[data-theme]:not([data-theme="classic"]) .compact-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+body[data-theme]:not([data-theme="classic"]) .compact-actions button {
+  flex: 1 1 auto;
+  width: auto;
+}
+body[data-theme]:not([data-theme="classic"]) button {
+  margin-block: 3px;
+}
+body[data-theme]:not([data-theme="classic"]) :is(.section label, h3) {
+  text-transform: none;
+  letter-spacing: normal;
+}
+body[data-theme]:not([data-theme="classic"]) :focus-visible {
+  outline: 2px solid var(--convert-accent);
+  outline-offset: 1px;
+}
+body[data-theme]:not([data-theme="classic"]) .wizard-shell {
+  max-width: 800px;
+  margin: clamp(0px, 3vw, 32px) auto;
+}
+body[data-theme]:not([data-theme="classic"]) .steps {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 100px), 1fr));
+  gap: 4px;
+  margin-block: 12px;
+}
+body[data-theme]:not([data-theme="classic"]) .step.active {
+  border-bottom: 3px solid var(--convert-accent);
+}
+
+body[data-theme="ocean"] {
+  --palette: #0369a1;
+  --tint: #56caff;
+  --control-radius: 4px;
+}
+body[data-theme="grove"] {
+  --palette: #14624c;
+  --tint: #64dfad;
+  --control-radius: 10px;
+}
+body[data-theme="iris"] {
+  --palette: #6b42bf;
+  --tint: #bfabff;
+  --control-radius: 8px;
+}
+body[data-theme="ember"] {
+  --palette: #aa421d;
+  --tint: #ffab73;
+  --control-radius: 3px;
+}
+
+/* Keep the editor's own contrast colors in both high contrast modes. */
+body:is(.vscode-light, .vscode-dark):is([data-theme="ocean"], [data-theme="grove"], [data-theme="iris"], [data-theme="ember"]) {
+  --convert-highlight: var(--palette);
+  --vscode-button-background: var(--palette);
+  --vscode-button-foreground: white;
+  --vscode-button-hoverBackground: color-mix(in srgb, var(--palette), black 16%);
+  --vscode-list-activeSelectionBackground: var(--palette);
+  --vscode-list-activeSelectionForeground: white;
+  --vscode-focusBorder: var(--convert-highlight);
+  --vscode-textLink-foreground: var(--convert-highlight);
+  --convert-border: color-mix(in srgb, var(--convert-highlight) 32%, var(--vscode-editor-background));
+  --convert-surface: color-mix(in srgb, var(--convert-highlight) 4%, var(--vscode-editor-background));
+  --vscode-sideBar-background: color-mix(in srgb, var(--convert-highlight) 8%, var(--vscode-editor-background));
+}
+body.vscode-dark[data-theme]:not([data-theme="classic"]):not([data-theme="modern"]) {
+  --convert-highlight: var(--tint);
+}
+body[data-theme]:not([data-theme="classic"]) :is(.active-session, .wizard-header h1, .section label) {
+  color: var(--convert-accent);
+}
+body[data-theme]:not([data-theme="classic"]) .session-tabs {
+  flex-wrap: wrap;
+}
+body[data-theme]:not([data-theme="classic"]) .session-tab {
+  flex: 1 0 auto;
+  justify-content: center;
+}
+body[data-theme]:not([data-theme="classic"]) .step.active span {
+  color: var(--vscode-button-foreground);
+  background: var(--vscode-button-background);
+}

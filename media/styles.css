@@ -922,3 +922,56 @@ footer p {
 .modal-actions .danger:hover {
   background: #d93025;
 }
+
+.connections {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.appearance-row, .compact-actions, .connection-tools {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.appearance-row select {
+  flex: 1 1 96px;
+  min-width: 0;
+}
+.connections button {
+  width: auto;
+  flex: 1 1 auto;
+  margin: 0;
+  padding: 5px 7px;
+}
+.connection-tools button {
+  flex-basis: 90px;
+}
+footer {
+  position: static;
+  margin-top: auto;
+}
+body {
+  padding-bottom: 8px;
+}
+.modal-content {
+  max-width: calc(100% - 16px);
+  max-height: calc(100% - 16px);
+  overflow: auto;
+}
+.modal-actions .secondary {
+  color: var(--vscode-foreground);
+  border-color: var(--vscode-foreground);
+}
+.dropdown-item {
+  overflow-wrap: anywhere;
+}
+.dropdown-item:focus-visible {
+  outline: 2px solid var(--vscode-focusBorder);
+  outline-offset: -2px;
+}
+@media (max-width: 340px) {
+  body { padding-inline: 10px; }
+  .title-row, .button-row { flex-wrap: wrap; }
+  .button-row button { flex: 1 1 100px; }
+}

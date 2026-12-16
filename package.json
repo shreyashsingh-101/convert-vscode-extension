@@ -23,6 +23,13 @@
     "configuration": {
       "title": "Convert",
       "properties": {
+        "convert.theme": {
+          "type": "string",
+          "enum": ["classic", "modern", "ocean", "grove", "iris", "ember"],
+          "default": "classic",
+          "scope": "application",
+          "description": "Appearance of the Convert sidebar and create experiment wizard."
+        },
         "convert.mcpPort": {
           "type": "integer",
           "minimum": 1024,

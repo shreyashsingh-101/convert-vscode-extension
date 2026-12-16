@@ -1,9 +1,16 @@
 const host = acquireVsCodeApi();
+const appearance = document.getElementById("appearance");
+appearance.value = document.body.dataset.theme;
+appearance.onchange = () => vscode.postMessage({type:"theme",value:appearance.value});
+window.addEventListener("message", ({data}) => {
+  if (data.type === "theme") { appearance.value = document.body.dataset.theme = data.value; }
+});
 const profileId = document.body.dataset.profile;
 let hasStoredKey = false;
 const previous = host.getState();
 const stateByProfile = previous?.profiles || {};
-if (previous?.sessions && profileId === "default") {
+let legacyPending = !!(previous?.sessions && (previous.apiKey || previous.clientId));
+if (previous?.sessions) {
   const {apiKey, clientId, ...safe} = previous;
   stateByProfile.default = safe;
 }
@@ -11,10 +18,12 @@ const vscode = {
   getState: () => stateByProfile[profileId],
   setState: state => {
     stateByProfile[profileId] = state;
-    host.setState({profiles:stateByProfile});
+    if (!legacyPending) { host.setState({profiles:stateByProfile}); }
   },
   postMessage: msg => host.postMessage({...msg, profileId}),
 };
+document.getElementById("targets").onclick = () => vscode.postMessage({type:"targets"});
+document.getElementById("manageMemory").onclick = () => vscode.postMessage({type:"manageMemory"});
 const initialSession = vscode.getState()?.sessions?.length;
 const profileList = document.getElementById("profileList");
 profileList.onchange = () => {
@@ -313,6 +322,8 @@ function removeSession(sessionId, event) {
     return;
   }
 
+  const removed = sessions.find(session => session.sessionId === sessionId);
+  if (removed) { clearSessionEditor(removed); }
   sessions = sessions.filter((session) => session.sessionId !== sessionId);
   if (activeSessionId === sessionId) {
     activeSessionId = sessions[0].sessionId;
@@ -578,14 +589,14 @@ function splitFilesByType(files) {
   );
 }
 
-function rememberUploadedFiles(session) {
+function rememberUploadedFiles(session, paths) {
   const key = getUploadMemoryKey(session);
 
   if (!key) {
     return;
   }
 
-  uploadFileMemory[key] = getSessionFiles(session);
+  uploadFileMemory[key] = paths.map(fsPath => ({fsPath, name: fsPath.split(/[\\/]/).pop()}));
   saveWebviewState();
 }
 
@@ -885,14 +896,8 @@ function selectAccount(id) {
     session.projectId = null;
     session.projectName = "";
     session.projectItems = [];
-    if (!isImageUploadActive()) {
-      session.experienceId = null;
-      session.experienceName = "";
-      session.variationId = null;
-      session.variationName = "";
-      session.experienceItems = [];
-      session.variationItems = [];
-    }
+    pendingLists.delete(session);
+    if (!isImageUploadActive()) { clearSessionWork(session); }
     clearDropdowns("projects", "experiences", "variations");
   }
 
@@ -900,6 +905,27 @@ function selectAccount(id) {
   set("accountId", id);
   saveConfig();
   renderActiveSummary();
+}
+
+// A response belongs to the tab and parent selection that started the query.
+const pendingLists = new WeakMap();
+let requestSequence = 0;
+function listRequest(session, list) {
+  const requests = pendingLists.get(session) || {};
+  requests[list] = ++requestSequence;
+  pendingLists.set(session, requests);
+  return requests[list];
+}
+
+function responseSession(data) {
+  const session = data.sessionId === IMAGE_UPLOAD_SESSION_ID
+    ? imageUploadState
+    : sessions.find(item => item.sessionId === data.sessionId);
+  if (!session || pendingLists.get(session)?.[data.command] !== data.requestId) { return; }
+  if (data.accountId !== session.accountId ||
+      (data.projectId !== undefined && data.projectId !== session.projectId) ||
+      (data.experienceId !== undefined && data.experienceId !== session.experienceId)) { return; }
+  return session;
 }
 
 function loadProjects() {
@@ -918,6 +944,7 @@ function loadProjects() {
 
   vscode.postMessage({
     command: "getProjects",
+    requestId: listRequest(session, "projects"),
     ...auth,
     sessionId: isImageUploadActive() ? IMAGE_UPLOAD_SESSION_ID : session.sessionId,
     accountId: session.accountId,
@@ -933,6 +960,7 @@ function requestExperiences(projectId, search = "") {
 
   vscode.postMessage({
     command: "getExperiences",
+    requestId: listRequest(session, "experiences"),
     ...auth,
     sessionId: session.sessionId,
     accountId: session.accountId,
@@ -950,6 +978,7 @@ function requestVariations(experienceId) {
 
   vscode.postMessage({
     command: "getVariations",
+    requestId: listRequest(session, "variations"),
     ...auth,
     sessionId: session.sessionId,
     accountId: session.accountId,
@@ -1137,7 +1166,17 @@ function submit() {
   const session = getActiveSession();
   const target =
     session.variationId === GLOBAL_VARIATION_ID ? "Global JS and CSS" : "selected variation";
-  openModal(`Push code to ${target}?`, () => executeSubmit());
+  const selection = codeTarget();
+  const files = getSessionFiles(session).map(file => file.fsPath);
+  if (!files.length) { return showToast("Select JS or CSS files first", "error"); }
+  const name = session.variationName || target;
+  openModal(`Push ${files.length} file(s) to ${session.experienceName || session.experienceId} / ${name}?`, () => {
+    if (selection !== codeTarget() || JSON.stringify(files) !== JSON.stringify(getSessionFiles(session).map(file => file.fsPath))) {
+      showToast("Selection changed. Review the files and try again.", "error");
+      return;
+    }
+    executeSubmit();
+  });
 }
 
 function executeSubmit() {
@@ -1206,6 +1245,14 @@ function closeActiveEditor() {
     command: "closeEditor",
     sessionId: session.sessionId,
   });
+}
+
+function rollbackCode() {
+  const session = getActiveSession();
+  const auth = getAuthPayload();
+  if (!auth || !session?.variationId) { return showToast("Select a connection and variation", "error"); }
+  vscode.postMessage({command:"rollbackCode", ...auth, accountId:session.accountId, projectId:session.projectId,
+    experienceId:session.experienceId, variationId:session.variationId});
 }
 
 function pushEditor() {
@@ -2371,13 +2418,20 @@ window.addEventListener("message", ({ data }) => {
       const next = data.data || {};
 
       if (!isImageUploadActive() && !isServerActive() && !isMcpActive()) {
-        session.accountId = next.accountId || session.accountId || "";
-        session.projectId = next.projectId ?? session.projectId ?? null;
-        session.projectName = next.projectName || session.projectName || "";
-        session.experienceId = next.experienceId ?? session.experienceId ?? null;
-        session.experienceName = next.experienceName || session.experienceName || "";
-        session.variationId = next.variationId ?? session.variationId ?? null;
-        session.variationName = next.variationName || session.variationName || "";
+        const oldTarget = getUploadMemoryKey(session);
+        if (session.accountId !== next.accountId) { session.projectItems = []; }
+        if (session.projectId !== next.projectId || session.accountId !== next.accountId) {
+          session.experienceItems = [];
+        }
+        if (session.experienceId !== next.experienceId) { session.variationItems = []; }
+        for (const field of ["accountId", "projectId", "experienceId", "variationId", "projectName", "experienceName", "variationName"]) {
+          session[field] = next[field] ?? "";
+        }
+        if (oldTarget !== getUploadMemoryKey(session)) {
+          pendingLists.delete(session);
+          clearSessionEditor(session, false);
+          restoreUploadedFiles(session);
+        }
         renderSession();
 
         if (session.accountId) {
@@ -2406,11 +2460,8 @@ window.addEventListener("message", ({ data }) => {
       break;
 
     case "projects": {
-      const session =
-        data.sessionId === IMAGE_UPLOAD_SESSION_ID
-          ? imageUploadState
-          : sessions.find((item) => item.sessionId === data.sessionId) ||
-            getActiveSession();
+      const session = responseSession(data);
+      if (!session) { break; }
       session.projectItems = extractItems(data.data);
       if (
         (data.sessionId === IMAGE_UPLOAD_SESSION_ID && isImageUploadActive()) ||
@@ -2434,7 +2485,8 @@ window.addEventListener("message", ({ data }) => {
     }
 
     case "experiences": {
-      const session = sessions.find((item) => item.sessionId === data.sessionId) || getActiveSession();
+      const session = responseSession(data);
+      if (!session) { break; }
       session.experienceItems = extractItems(data.data);
       if (
         session.experienceId &&
@@ -2465,7 +2517,8 @@ window.addEventListener("message", ({ data }) => {
     }
 
     case "variations": {
-      const session = sessions.find((item) => item.sessionId === data.sessionId) || getActiveSession();
+      const session = responseSession(data);
+      if (!session) { break; }
       session.variationItems = data.data || [];
       if (session.sessionId === activeSessionId) {
         renderDropdown("variations", session.variationItems, selectVariation, {
@@ -2482,7 +2535,7 @@ window.addEventListener("message", ({ data }) => {
       const session = getActiveSession();
       const experiment = data.experiment || {};
 
-      if (String(data.projectId) !== String(session.projectId)) {
+      if (String(data.accountId) !== String(session.accountId) || String(data.projectId) !== String(session.projectId)) {
         break;
       }
 
@@ -2530,15 +2583,12 @@ window.addEventListener("message", ({ data }) => {
     }
 
     case "editorOpened": {
-      const selectionMatch = sessions.find((item) =>
-        String(item.accountId || "") === String(data.accountId || item.accountId || "")
-        && String(item.projectId || "") === String(data.projectId || item.projectId || "")
-        && String(item.experienceId || "") === String(data.experienceId || item.experienceId || "")
-        && String(item.variationId || "") === String(data.variationId || item.variationId || ""),
-      );
-      const session = sessions.find((item) => item.sessionId === data.sessionId)
-        || selectionMatch
-        || (!isImageUploadActive() && !isServerActive() && !isMcpActive() ? getActiveSession() : null);
+      const session = sessions.find(item => item.sessionId === data.sessionId &&
+        getUploadMemoryKey(item) === getUploadMemoryKey(data));
+      if (!session) {
+        setEditorLoading(false);
+        break;
+      }
 
       sessions.forEach((item) => {
         if (!session || item.sessionId !== session.sessionId) {
@@ -2557,16 +2607,7 @@ window.addEventListener("message", ({ data }) => {
     }
 
     case "editorClosed": {
-      const selectionMatch = sessions.find((item) =>
-        String(item.accountId || "") === String(data.accountId || item.accountId || "")
-        && String(item.projectId || "") === String(data.projectId || item.projectId || "")
-        && String(item.experienceId || "") === String(data.experienceId || item.experienceId || "")
-        && String(item.variationId || "") === String(data.variationId || item.variationId || ""),
-      );
-      const session = sessions.find((item) => item.sessionId === data.sessionId)
-        || selectionMatch
-        || (!isImageUploadActive() && !isServerActive() && !isMcpActive() ? getActiveSession() : null);
-
+      const session = sessions.find(item => item.sessionId === data.sessionId);
       if (session) {
         session.editorFiles = { js: "", css: "" };
       }
@@ -2596,10 +2637,10 @@ window.addEventListener("message", ({ data }) => {
       setLoading(false);
       setEditorLoading(false);
       if (data.source === "upload") {
-        const session =
-          sessions.find((item) => item.sessionId === data.sessionId) ||
-          getActiveSession();
-        rememberUploadedFiles(session);
+        const session = sessions.find(item => item.sessionId === data.sessionId);
+        if (session && data.uploadedTarget && getUploadMemoryKey(session) === getUploadMemoryKey(data.uploadedTarget)) {
+          rememberUploadedFiles(session, data.uploadedPaths);
+        }
       }
       showToast(data.message || "Success", "success", 3000);
       break;
@@ -2669,11 +2710,14 @@ window.addEventListener("message", ({ data }) => {
     case "oauthSuccess":
       authMode = "oauth";
       accounts = data.accounts || [];
+      set("apiKey", "");
       oauthLoginPending = false;
       updateAuthUI();
 
       if (accounts.length === 1) {
         selectAccount(String(accounts[0].id));
+      } else if (!accounts.some(account => String(account.id) === getActiveProjectContext().accountId)) {
+        selectAccount("");
       } else {
         saveConfig();
       }
@@ -2687,8 +2731,7 @@ window.addEventListener("message", ({ data }) => {
       if (authMode === "oauth") {
         authMode = "apikey";
         accounts = [];
-        getActiveProjectContext().accountId = "";
-        set("accountId", "");
+        selectAccount("");
         clearDropdowns("accounts", "projects", "experiences", "variations");
         updateAuthUI();
         saveConfig();
@@ -2707,8 +2750,7 @@ window.addEventListener("message", ({ data }) => {
       authMode = "apikey";
       accounts = [];
       oauthLoginPending = false;
-      getActiveProjectContext().accountId = "";
-      set("accountId", "");
+      selectAccount("");
       clearDropdowns("accounts", "projects", "experiences", "variations");
       updateAuthUI();
       saveConfig();
@@ -2897,6 +2939,7 @@ function renderDropdown(id, items, onSelect, options = {}) {
   let filtered = [...allItems];
   const wrapper = document.createElement("div");
   const input = document.createElement("input");
+  input.setAttribute("aria-label", id);
   const list = document.createElement("div");
 
   input.className = "dropdown-input";
@@ -2926,7 +2969,23 @@ function renderDropdown(id, items, onSelect, options = {}) {
         String(item.id) === String(options.selectedId)
           ? "dropdown-item selected"
           : "dropdown-item";
-      div.innerText = item.name;
+      div.textContent = item.name;
+      div.setAttribute("role", "button");
+      div.tabIndex = 0;
+      div.onkeydown = event => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          div.click();
+        } else if (event.key === "Escape") {
+          input.focus();
+          list.replaceChildren();
+        } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          event.preventDefault();
+          const sibling = event.key === "ArrowDown" ? div.nextElementSibling : div.previousElementSibling;
+          if (sibling?.classList.contains("dropdown-item")) { sibling.focus(); }
+          else if (event.key === "ArrowUp") { input.focus(); }
+        }
+      };
       div.onclick = () => {
         input.value = item.name;
         list.innerHTML = "";
@@ -2956,6 +3015,13 @@ function renderDropdown(id, items, onSelect, options = {}) {
   };
 
   input.onkeydown = (event) => {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      if (!list.childElementCount) { renderList(filtered); }
+      list.querySelector(".dropdown-item")?.focus();
+      return;
+    }
+    if (event.key === "Escape") { list.replaceChildren(); return; }
     if (event.key !== "Enter" || !options.remoteSearch) {
       return;
     }
@@ -2973,6 +3039,7 @@ function renderDropdown(id, items, onSelect, options = {}) {
     if (id === "projects") {
       vscode.postMessage({
         command: "getProjects",
+        requestId: listRequest(session, "projects"),
         ...auth,
         sessionId: isImageUploadActive() ? IMAGE_UPLOAD_SESSION_ID : session.sessionId,
         accountId: session.accountId,
@@ -3095,8 +3162,7 @@ document.getElementById("accountId").addEventListener("input", () => {
     return;
   }
 
-  getActiveProjectContext().accountId = get("accountId");
-  saveConfig();
+  selectAccount(get("accountId"));
 });
 ["serverConfigName", "serverPath", "serverRootPath"].forEach((id) => {
   const element = document.getElementById(id);
@@ -3184,4 +3250,15 @@ window.clearCurrentServerConfig = clearCurrentServerConfig;
 window.clearAllServerConfigs = clearAllServerConfigs;
 
 initSessions();
-vscode.postMessage({ type: "sidebarReady" });
+if (legacyPending) {
+  window.addEventListener("message", function migrated({data}) {
+    if (data.type !== "legacyMigrated") { return; }
+    window.removeEventListener("message",migrated);
+    legacyPending = false;
+    host.setState({profiles:stateByProfile});
+    vscode.postMessage({type:"sidebarReady"});
+  });
+  vscode.postMessage({type:"legacyCredentials", apiKey:previous.apiKey, clientId:previous.clientId});
+} else {
+  vscode.postMessage({ type: "sidebarReady" });
+}

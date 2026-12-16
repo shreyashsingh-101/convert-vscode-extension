@@ -21,3 +21,6 @@ out/**/*.test.js
 
 tests/**
 IMPLEMENTATION.md
+AGENTS.md
+HANDOFF.md
+MANUAL_TESTING.md

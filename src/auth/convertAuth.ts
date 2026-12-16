@@ -57,7 +57,7 @@ export async function storeToken(
 }
 
 export async function getToken(
-  context: vscode.ExtensionContext,
+  _context: vscode.ExtensionContext,
 ): Promise<string | undefined> {
   return profiles.token();
 }
@@ -115,6 +115,22 @@ export function isAuthenticationCancelledError(error: unknown): boolean {
   return error instanceof AuthenticationCancelledError;
 }
 
+// VS Code may deliver the redirect to a different extension host. Only the
+// originating host has the verifier and exchanges the code for its profile.
+export function registerOAuthCallback(context: vscode.ExtensionContext) {
+  context.subscriptions.push(vscode.window.registerUriHandler({
+    async handleUri(uri) {
+      const params = new URLSearchParams(uri.query);
+      const state = params.get("state");
+      if (!state || !/^[0-9a-f]{32}$/.test(state)) { return; }
+      const key = "convert.login." + state;
+      const deadline = Number(await context.secrets.get(key));
+      if (deadline <= Date.now() || !Number.isFinite(deadline)) { return; }
+      await context.secrets.store(key + ".reply", params.get("code") || "");
+    },
+  }));
+}
+
 export async function authenticate(
   context: vscode.ExtensionContext,
 ): Promise<TokenResponse> {
@@ -144,6 +160,8 @@ export async function authenticate(
       `&redirect_uri=${encodeURIComponent(REDIRECT_URI)}`,
   );
 
+  const flowKey = "convert.login." + rawState;
+  await context.secrets.store(flowKey, String(Date.now() + 300000));
   let cancelPendingAuthentication = () => {};
   const tokenPromise = new Promise<TokenResponse>((resolve, reject) => {
     let settled = false;
@@ -177,29 +195,15 @@ export async function authenticate(
       rejectAuthentication(new AuthenticationCancelledError());
     };
 
-    disposable = vscode.window.registerUriHandler({
-      handleUri(uri: vscode.Uri): void {
-        const params = new URLSearchParams(uri.query);
-        const code = params.get("code");
-        const returnedState = params.get("state");
-
-        if (!code) {
-          rejectAuthentication(new Error("No authorization code received"));
-          return;
-        }
-
-        if (returnedState !== rawState) {
-          rejectAuthentication(new Error("State mismatch - possible CSRF attack"));
-          return;
-        }
-
-        exchangeCodeForToken(code, verifier, clientId)
-          .then((token) => resolveAuthentication(token))
-          .catch((error: unknown) => {
-            const authError = error instanceof Error ? error : new Error(String(error));
-            rejectAuthentication(authError);
-          });
-      },
+    let exchanging = false;
+    disposable = context.secrets.onDidChange(async event => {
+      if (event.key !== flowKey + ".reply" || exchanging || settled) { return; }
+      exchanging = true;
+      try {
+        const code = await context.secrets.get(event.key);
+        if (!code) { throw Error("No authorization code received"); }
+        resolveAuthentication(await exchangeCodeForToken(code, verifier, clientId));
+      } catch (err) { rejectAuthentication(err instanceof Error ? err : Error(String(err))); }
     });
 
     void vscode.env.openExternal(authUri).then(
@@ -226,7 +230,10 @@ export async function authenticate(
     cancel: () => cancelPendingAuthentication(),
   };
 
-  const token = await tokenPromise;
+  const token = await tokenPromise.finally(async () => {
+    await context.secrets.delete(flowKey);
+    await context.secrets.delete(flowKey + ".reply");
+  });
 
   await storeToken(context, token.access_token);
   const expires = Number(token.expires_at);

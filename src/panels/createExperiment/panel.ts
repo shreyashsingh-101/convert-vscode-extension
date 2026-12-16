@@ -1,3 +1,5 @@
+import { currentTheme } from "../../theme";
+import { profiles } from "../../auth/profiles";
 import * as vscode from "vscode";
 import { getCreateExperimentHtml } from "./html";
 import { handleCreateExperimentMessage } from "../../utils/messageHandler";
@@ -28,7 +30,10 @@ export class CreateExperimentPanel {
   ) {
     if (CreateExperimentPanel.currentPanel) {
       CreateExperimentPanel.currentPanel.panel.reveal(vscode.ViewColumn.Active);
-      CreateExperimentPanel.currentPanel.initialize(options);
+      const previous = CreateExperimentPanel.currentPanel.options;
+      if (previous.accountId !== options.accountId || previous.projectId !== options.projectId) {
+        void vscode.window.showInformationMessage("Close the current experiment draft before creating one in another project.");
+      }
       return;
     }
 
@@ -40,6 +45,7 @@ export class CreateExperimentPanel {
         enableScripts: true,
         retainContextWhenHidden: true,
         localResourceRoots: [
+          vscode.Uri.joinPath(context.extensionUri,"media"),
           vscode.Uri.joinPath(
             context.extensionUri,
             "src",
@@ -65,19 +71,21 @@ export class CreateExperimentPanel {
     private readonly onCreated: (experiment: CreatedExperiment) => void | Promise<void>,
   ) {
     this.panel = panel;
-    this.panel.webview.html = getCreateExperimentHtml(
-      panel.webview,
-      context.extensionUri,
-    );
-
+    this.disposables.push(vscode.workspace.onDidChangeConfiguration(event => {
+      if (event.affectsConfiguration("convert.theme")) {
+        void panel.webview.postMessage({command:"theme", value:currentTheme()});
+      }
+    }));
     this.panel.onDidDispose(() => this.dispose(), null, this.disposables);
     this.panel.webview.onDidReceiveMessage(
       (message) => this.handleMessage(message as Record<string, unknown>),
       null,
       this.disposables,
     );
-
-    this.initialize(options);
+    this.panel.webview.html = getCreateExperimentHtml(
+      panel.webview,
+      context.extensionUri,
+    );
   }
 
   private initialize(options: CreateExperimentPanelOptions) {
@@ -103,7 +111,7 @@ export class CreateExperimentPanel {
       return;
     }
 
-    await handleCreateExperimentMessage(
+    await profiles.run(() => handleCreateExperimentMessage(
       {
         ...message,
         apiKey: this.options.apiKey,
@@ -115,7 +123,7 @@ export class CreateExperimentPanel {
       async (experiment) => {
         await this.onCreated(experiment);
       },
-    );
+    ));
   }
 
   private dispose() {

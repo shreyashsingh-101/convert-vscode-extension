@@ -2,9 +2,10 @@
 <html lang="en">
   <head>
     <link rel="stylesheet" href="{{styleUri}}" />
+    <link rel="stylesheet" href="{{themeUri}}" />
   </head>
 
-  <body data-profile="{{profileId}}">
+  <body data-theme="{{theme}}" data-profile="{{profileId}}">
     <div class="title-row">
       <h2>CONVERT VSCODE EXTENSION</h2>
       <button
@@ -17,14 +18,29 @@
     </div>
 
     <section class="connections">
+      <div class="appearance-row">
+        <label for="appearance">Appearance</label>
+        <select id="appearance">
+          <option value="classic">Classic</option>
+          <option value="modern">Modern</option>
+          <option value="ocean">Ocean</option>
+          <option value="grove">Grove</option>
+          <option value="iris">Iris</option>
+          <option value="ember">Ember</option>
+        </select>
+      </div>
       <label for="profileList">Active connection</label>
       <select id="profileList"></select>
       <div class="compact-actions" id="profileActions">
         <button data-action="add">+ Add</button><button data-action="rename">Rename</button>
         <button data-action="logout">Sign out</button><button data-action="delete">Delete</button>
       </div>
+      <div class="connection-tools">
+        <button class="secondary-button" id="targets">Recents &amp; favourites</button>
+        <button class="secondary-button" id="manageMemory">AI memory</button>
+      </div>
     </section>
-    <div id="toast" class="toast"></div>
+    <div id="toast" role="status" class="toast"></div>
 
     <div class="session-shell">
       <div id="sessionTabs" class="session-tabs"></div>
@@ -348,6 +364,7 @@
 
     <div id="editorSection">
       <h3>Editor</h3>
+      <button class="secondary-button" onclick="rollbackCode()">Restore snapshot…</button>
 
       <div class="editor-status">
         <div id="editorContext">Editing: No project / No variation</div>

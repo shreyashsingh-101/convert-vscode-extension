@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { profiles } from "../../auth/profiles";
 import { guidance, memoryTools, Memory } from "../memory";
 import { Coordinator } from "./coordinator";
@@ -23,7 +24,9 @@ const MCP_SERVER_NAME = "ABTest Extension";
 const MCP_OUTPUT_NAME = `${MCP_SERVER_NAME} MCP`;
 
 export class EmbeddedMcpServer {
+  private readonly windowId = randomUUID();
   private coordinator?: Coordinator;
+  private restartPending?: Promise<void>;
   private port = vscode.workspace.getConfiguration("convert").get<number>("mcpPort", 8765);
   private readonly output = vscode.window.createOutputChannel(MCP_OUTPUT_NAME);
 
@@ -60,9 +63,15 @@ export class EmbeddedMcpServer {
           healthStatus: error ? "offline" : "checking",
         });
         if (!error) { void this.checkHealth(); }
-      });
+      }, this.windowId);
     this.coordinator = coordinator;
-    await coordinator.start();
+    try {
+      await coordinator.start();
+    } catch (error) {
+      this.coordinator = undefined;
+      await coordinator.stop();
+      throw error;
+    }
   }
 
   async stop() {
@@ -72,9 +81,11 @@ export class EmbeddedMcpServer {
     await this.sessionStore.updateMcpState({running: false, healthStatus: "offline"});
   }
 
-  async restart() {
-    await this.stop();
-    await this.start();
+  restart() {
+    this.restartPending ??= this.stop().then(() => this.start()).finally(() => {
+      this.restartPending = undefined;
+    });
+    return this.restartPending;
   }
 
   dispose() {
@@ -103,6 +114,7 @@ export class EmbeddedMcpServer {
       return this.sessionStore.getMcpState();
     }
 
+    const coordinator = this.coordinator;
     const endpoint = `http://localhost:${port}/mcp`;
     const healthUrl = `http://localhost:${port}/health`;
 
@@ -114,12 +126,13 @@ export class EmbeddedMcpServer {
     });
 
     try {
-      const healthResponse = await fetch(healthUrl);
+      const healthResponse = await fetch(healthUrl, { signal: AbortSignal.timeout(5000) });
       if (!healthResponse.ok) {
         throw new Error(`Health endpoint returned ${healthResponse.status}.`);
       }
 
       const toolsResponse = await fetch(endpoint, {
+        signal: AbortSignal.timeout(5000),
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -141,6 +154,7 @@ export class EmbeddedMcpServer {
       };
 
       const sessionToolResponse = await fetch(endpoint, {
+        signal: AbortSignal.timeout(5000),
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -164,6 +178,7 @@ export class EmbeddedMcpServer {
       const check = await sessionToolResponse.json() as { error?: {message:string} };
       if (check.error) { throw Error(check.error.message); }
 
+      if (this.coordinator !== coordinator) { return this.sessionStore.getMcpState(); }
       await this.sessionStore.updateMcpState({
         running: true,
         healthStatus: "healthy",
@@ -176,6 +191,7 @@ export class EmbeddedMcpServer {
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
       this.log(`Health check failed: ${message}`);
+      if (this.coordinator !== coordinator) { return this.sessionStore.getMcpState(); }
       await this.sessionStore.updateMcpState({
         running: true,
         healthStatus: "degraded",
@@ -262,24 +278,37 @@ export class EmbeddedMcpServer {
       return;
     }
 
-    const rawBody = await this.readBody(request);
+    let rawBody;
+    try {
+      rawBody = await this.readBody(request);
+    } catch {
+      if (!response.destroyed) { this.writeJson(response, 400, { error: "Incomplete MCP request" }); }
+      return;
+    }
+    if (rawBody === undefined) {
+      this.writeJson(response, 413, { error: "MCP request exceeds 8 MiB" });
+      return;
+    }
     let payload: JsonRpcRequest = {};
 
     try {
       payload = rawBody ? (JSON.parse(rawBody) as JsonRpcRequest) : {};
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.log(`Request parse error: ${message}`);
+    } catch {
+      this.log("Could not parse MCP request.");
       this.writeJson(response, 200, this.createRpcError(null, -32700, "Parse error"));
       return;
     }
 
+    if (!payload || typeof payload !== "object" || Array.isArray(payload) || typeof payload.method !== "string") {
+      this.writeJson(response, 200, this.createRpcError(null, -32600, "Invalid Request"));
+      return;
+    }
     try {
       const result = await this.handleRpc(payload);
       this.writeJson(response, 200, result);
     } catch (error: unknown) {
       const rpcError = this.normalizeRpcError(error);
-      this.log(`Request error: ${rpcError.message}`);
+      this.log(`MCP request failed (${rpcError.code}).`);
       this.writeJson(response, 200, this.createRpcError(payload.id ?? null, rpcError.code, rpcError.message));
     }
   }
@@ -448,7 +477,10 @@ export class EmbeddedMcpServer {
   private async readBody(request: http.IncomingMessage) {
     const chunks: Buffer[] = [];
 
+    let size = 0;
     for await (const chunk of request) {
+      size += chunk.length;
+      if (size > 8388608) { return undefined; }
       chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
     }
 

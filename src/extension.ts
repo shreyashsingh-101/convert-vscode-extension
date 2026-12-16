@@ -1,3 +1,7 @@
+import { currentTheme, setTheme } from "./theme";
+import { Targets } from "./services/targets";
+import { manageMemory } from "./services/manageMemory";
+import { Memory } from "./services/memory";
 import { profiles } from "./auth/profiles";
 import * as vscode from "vscode";
 import { readFileSync } from "fs";
@@ -7,6 +11,7 @@ import {
 } from "./utils/messageHandler";
 import {
   authenticate,
+  registerOAuthCallback,
   clearToken,
   getClientId,
   getStoredAccounts,
@@ -25,6 +30,7 @@ import { EmbeddedMcpServer } from "./services/mcp/server";
 
 class SidebarProvider implements vscode.WebviewViewProvider {
   private view?: vscode.WebviewView;
+  private readonly targets: Targets;
   private ready = false;
   private pendingPaths: string[] = [];
 
@@ -57,12 +63,15 @@ class SidebarProvider implements vscode.WebviewViewProvider {
     private context: vscode.ExtensionContext,
     private sessionStore: SessionStore,
   ) {
+    this.targets = new Targets(context, sessionStore);
+    void this.targets.watch().catch(e => vscode.window.showErrorMessage(String(e)));
     new NativeDrop(context, async paths => {
       await vscode.commands.executeCommand("convertSidebar.focus");
       this.pendingPaths.push(...paths);
       await this.flushExplorerFiles();
     });
     sessionStore.onDidChangeSelection((selection) => {
+      void this.targets.remember(selection).catch(e => vscode.window.showErrorMessage(String(e)));
       void this.pushSelection(selection);
     });
     sessionStore.onDidChangeMcpState((mcpState) => {
@@ -92,18 +101,40 @@ class SidebarProvider implements vscode.WebviewViewProvider {
     view.webview.onDidReceiveMessage(async (msg) => {
       if (msg.profileId !== profiles.id) { return; }
       try {
+      if (msg.type === "targets") { await profiles.run(() => this.targets.manage()); return; }
+      if (msg.type === "manageMemory") {
+        await profiles.run(async () => manageMemory(new Memory(this.context.globalStorageUri.fsPath,
+          this.sessionStore.getSelection(), await profiles.sensitiveValues())));
+        return;
+      }
+      if (msg.type === "theme") {
+        await setTheme(msg.value);
+        return;
+      }
       if (msg.type === "connection") {
         await this.connection(msg.action, msg.value ?? ""); return;
       }
       if (msg.type === "credential") {
         await profiles.run(async () => {
           await profiles.set("apiKey", msg.value.trim());
+          this.sessionStore.clearCaches();
           await profiles.markVerified(false);
           await this.sendProfiles();
         }); return;
       }
+      if (msg.type === "legacyCredentials") {
+        await profiles.run(async () => {
+          for (const field of ["apiKey","clientId"]) {
+            if (typeof msg[field] === "string" && msg[field] && !await profiles.get(field,"default")) {
+              await profiles.set(field,msg[field],"default");
+            }
+          }
+          await view.webview.postMessage({type:"legacyMigrated"});
+        });
+        return;
+      }
       if (msg.type === "sidebarReady") {
-        void this.restoreState(view.webview);
+        await profiles.run(() => this.restoreState(view.webview));
         return;
       }
       if (msg.type === "sidebarRestored") {
@@ -128,9 +159,20 @@ class SidebarProvider implements vscode.WebviewViewProvider {
         this.context,
         this.sessionStore,
       ));
-      if (["getProjects","oauthLogin","oauthLogout","saveClientId","clearAll"].includes(msg.command)) { await this.sendProfiles(); }
+      if (["oauthLogin", "oauthLogout", "saveClientId", "clearAll"].includes(msg.command)) {
+        this.sessionStore.clearCaches();
+        await this.sendProfiles();
+      } else if (msg.command === "getProjects") {
+        await this.sendProfiles();
+      }
       } catch (error) { void vscode.window.showErrorMessage(String(error)); await this.sendProfiles(); }
     });
+    const themeListener = vscode.workspace.onDidChangeConfiguration(event => {
+      if (event.affectsConfiguration("convert.theme")) {
+        void view.webview.postMessage({type:"theme", value:currentTheme()});
+      }
+    });
+    view.onDidDispose(() => themeListener.dispose());
     view.webview.html = this.getHtml(view.webview);
   }
 
@@ -139,12 +181,14 @@ class SidebarProvider implements vscode.WebviewViewProvider {
   }
 
   private async connection(action:string, value:string) {
+    const expectedId = profiles.id;
     const current = (await profiles.list()).find(p => p.active);
     if (action === "add" || action === "rename") {
       value = await vscode.window.showInputBox({prompt:"Connection name", value:action === "rename" ? current?.name : ""}) ?? "";
       if (!value.trim()) { return; }
     }
     if (action === "delete" && !await vscode.window.showWarningMessage("Delete connection " + current?.name + " and its saved credentials?", {modal:true}, "Delete")) { return; }
+    if (expectedId !== profiles.id) { throw Error("Connection changed. Try again."); }
     if (action === "switch" && value === profiles.id) { return; }
     if (action !== "rename" && CreateExperimentPanel.isOpen()) {
       throw Error("Close the experiment wizard before changing connections.");
@@ -230,6 +274,7 @@ class SidebarProvider implements vscode.WebviewViewProvider {
       await this.view?.webview.postMessage({
         command: "experimentCreated",
         experiment,
+        accountId: options.accountId,
         projectId: options.projectId,
       });
     });
@@ -254,13 +299,15 @@ class SidebarProvider implements vscode.WebviewViewProvider {
 
     html = html.replace("{{scriptUri}}", scriptUri.toString());
     html = html.replace("{{styleUri}}", styleUri.toString());
+    html = html.replace("{{themeUri}}", webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri,"media","theme.css")).toString());
 
-    return html.replace("{{profileId}}", profiles.id);
+    return html.replace("{{profileId}}", profiles.id).replace("{{theme}}", currentTheme());
   }
 }
 
 export async function activate(context: vscode.ExtensionContext) {
   await profiles.initialize(context);
+  registerOAuthCallback(context);
   const store = new FileStore();
   const sessionStore = new SessionStore(context);
   const mcpServer = new EmbeddedMcpServer(sessionStore, context);
@@ -298,7 +345,7 @@ export async function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(
     vscode.commands.registerCommand("convert.login", async () => {
       try {
-        await authenticate(context);
+        await profiles.run(() => authenticate(context));
         vscode.window.showInformationMessage("Connected to Convert!");
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : String(err);

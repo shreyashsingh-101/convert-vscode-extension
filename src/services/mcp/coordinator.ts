@@ -20,7 +20,6 @@ function bind(server: http.Server, port: number) {
 // The public endpoint is elected by the OS bind. Private per-window ports
 // accept only signed, single-use requests from this user's registry.
 export class Coordinator {
-  readonly id = randomUUID();
   private key = randomUUID();
   private dir: string;
   private file: string;
@@ -34,7 +33,8 @@ export class Coordinator {
     private serve: http.RequestListener,
     private describe: () => Args,
     private execute: (tool: string, args: Args) => Promise<unknown>,
-    private status: (error?: string) => void) {
+    private status: (error?: string) => void,
+    readonly id = randomUUID()) {
     this.dir = join(root, "windows-" + port);
     this.file = join(this.dir, this.id + ".json");
   }

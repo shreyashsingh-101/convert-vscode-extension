@@ -15,11 +15,15 @@ function field(value:unknown) {
   if (typeof value !== "string") { throw Error("Unexpected remote code format. Update cancelled."); }
   return value;
 }
-export function remoteCode(response:any, variationId:string):Code {
+export function remoteCode(response:any, variationId:string, experienceId?:string):Code {
   const data = response?.data ?? response;
+  const experience = data?.experience ?? data;
+  if (experienceId && experience?.id !== undefined && (variationId === "global" || Array.isArray(experience.variations)) && String(experience.id) !== experienceId) {
+    throw Error("Remote experience does not match the selected target.");
+  }
   if (variationId === "global") {
     const record = data?.experience ?? data;
-    if (record && ("global_js" in record || "global_css" in record)) {
+    if (record && ("global_js" in record && "global_css" in record)) {
       return {js:field(record.global_js), css:field(record.global_css)};
     }
   } else {
@@ -28,8 +32,9 @@ export function remoteCode(response:any, variationId:string):Code {
     const changes = item?.changes ?? item?.data?.changes;
     if (Array.isArray(changes) && (Array.isArray(variations) || String(item?.id)===variationId)) {
       const code = changes.filter(c=>c.type==="customCode");
+      if (code.length !== changes.length) { throw Error("Variation contains changes that a code restore cannot preserve."); }
       if (!code.length) { return {js:"",css:""}; }
-      if (code.length===1 && code[0].data && typeof code[0].data === "object") {
+      if (code.length===1 && code[0].data && typeof code[0].data === "object" && "js" in code[0].data && "css" in code[0].data) {
         return {js:field(code[0].data.js), css:field(code[0].data.css)};
       }
     }
@@ -53,7 +58,7 @@ export class History {
       const global = v === "global";
       const details = global ? await convertApi.getExperienceDetails(token,a,p,e)
         : await convertApi.getVariationDetails(token,a,p,e,v);
-      const current = remoteCode(details,v);
+      const current = remoteCode(details,v,e);
       const next = {js:patch.js ?? current.js,css:patch.css ?? current.css};
       await updateLocal<Snapshot[]>(this.file,[],rows=>{
         if (rollbackId) {

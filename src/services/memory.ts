@@ -12,7 +12,7 @@ const scopes: Scope[] = ["global","profile","project","experiment"];
 const text = (v:unknown) => typeof v === "string" ? v.trim() : "";
 export function owner(scope: Scope, s: ActiveSelectionState) {
   if (scope === "global") { return "global"; }
-  const parts = [s.profileId];
+  const parts: (string | null | undefined)[] = [s.profileId];
   if (scope !== "profile") { parts.push(s.accountId, s.projectId); }
   if (scope === "experiment") { parts.push(s.experienceId); }
   return parts.every(Boolean) ? JSON.stringify(parts) : "";
@@ -68,7 +68,7 @@ export class Memory {
     }
     const raw = JSON.stringify(fields);
     if (raw.length > 60000 || /bearer\s+\S+|(?:api[_ -]?key|password|client[_ -]?secret|access[_ -]?token)["'\s]*[:=]\s*\S+|-----BEGIN .*PRIVATE KEY/i.test(raw)
-        || this.secrets.some(secret => secret && raw.includes(secret))) {
+        || this.secrets.some(secret => secret && [fields.title,fields.content,fields.source,fields.verifiedAt,...fields.tags].some(value => value.includes(secret)))) {
       throw Error("Remove sensitive values or shorten the note.");
     }
     if (notes.some(n => n.id !== previous?.id && n.owner === key && n.title.toLowerCase() === fields.title.toLowerCase())) {

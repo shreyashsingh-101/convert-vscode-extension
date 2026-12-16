@@ -1283,3 +1283,7 @@ $("content").addEventListener("click", handleDocumentClick);
 
 post("ready");
 render();
+
+window.addEventListener("message", ({data}) => {
+  if (data.command === "theme") { document.body.dataset.theme = data.value; }
+});

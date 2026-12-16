@@ -1,4 +1,5 @@
-import { History } from "../services/history";
+import { Targets } from "../services/targets";
+import { History, remoteCode } from "../services/history";
 import { profiles } from "../auth/profiles";
 import * as vscode from "vscode";
 import * as path from "path";
@@ -23,6 +24,7 @@ import {
 import {
   ActiveSelectionState,
   SessionStore,
+  resolveSelection,
 } from "../services/session/sessionStore";
 
 type WebviewLike = Pick<vscode.Webview, "postMessage">;
@@ -108,6 +110,10 @@ async function resolveToken(
     return message.apiKey;
   }
 
+  if (context) {
+    const key = await profiles.get("apiKey");
+    if (key) { return key; }
+  }
   throw new Error(
     "Not authenticated. Please add an API key or login with Convert.",
   );
@@ -207,17 +213,6 @@ function resolveWorkspaceOrAbsolutePath(inputPath: string): string {
   }
 
   return path.resolve(getPrimaryWorkspacePath(), trimmed);
-}
-
-function resolveChildPath(basePath: string, filePath: string): string {
-  if (isFilesystemAbsolutePath(filePath)) {
-    return filePath;
-  }
-
-  return vscode.Uri.joinPath(
-    vscode.Uri.file(basePath),
-    filePath.replace(/^[\\/]+/, ""),
-  ).fsPath;
 }
 
 function normalizeConfigPath(value: string): string {
@@ -361,83 +356,12 @@ function getEditorBaseName(
     sanitizeFilePart(variationName),
   ];
 
-  return parts.join("__");
+  return parts.join("__").slice(0, 160);
 }
 
 function unwrapData(value: unknown): unknown {
   const record = asRecord(value);
   return record?.data ?? value;
-}
-
-function findStringField(value: unknown, fieldName: string): string {
-  const record = asRecord(value);
-
-  if (!record) {
-    return "";
-  }
-
-  const direct = record[fieldName];
-  if (typeof direct === "string") {
-    return direct;
-  }
-
-  for (const child of Object.values(record)) {
-    if (Array.isArray(child)) {
-      continue;
-    }
-
-    const nested = findStringField(child, fieldName);
-    if (nested) {
-      return nested;
-    }
-  }
-
-  return "";
-}
-
-function extractCustomCode(
-  details: unknown,
-  variationId?: string,
-): { js: string; css: string } {
-  const root = unwrapData(details);
-  const rootRecord = asRecord(root);
-  const rootDataRecord = asRecord(rootRecord?.data);
-  const variations: unknown[] = Array.isArray(rootRecord?.variations)
-    ? rootRecord.variations
-    : Array.isArray(rootDataRecord?.variations)
-      ? rootDataRecord.variations
-      : [];
-  const variation = variationId
-    ? variations
-        .map((item) => asRecord(item))
-        .find((item) => String(item?.id) === String(variationId))
-    : undefined;
-  const record = variation ?? rootRecord;
-  const dataRecord = asRecord(record?.data);
-  const changes: unknown[] = Array.isArray(record?.changes)
-    ? record.changes
-    : Array.isArray(dataRecord?.changes)
-      ? dataRecord.changes
-      : [];
-
-  const customCode = changes
-    .map((change) => asRecord(change))
-    .find((change) => change?.type === "customCode");
-  const data = asRecord(customCode?.data);
-
-  return {
-    js: typeof data?.js === "string" ? data.js : "",
-    css: typeof data?.css === "string" ? data.css : "",
-  };
-}
-
-function extractGlobalCode(details: unknown): { js: string; css: string } {
-  const root = unwrapData(details);
-
-  return {
-    js: findStringField(root, "global_js"),
-    css: findStringField(root, "global_css"),
-  };
 }
 
 function findResponseString(value: unknown, fieldName: string): string {
@@ -584,7 +508,7 @@ function getUploadFiles(
 ): vscode.Uri[] {
   const filePaths = asStringArray(message.filePaths);
 
-  if (filePaths.length) {
+  if (Array.isArray(message.filePaths)) {
     return filePaths.map((filePath) => vscode.Uri.file(filePath));
   }
 
@@ -908,7 +832,7 @@ async function replaceServerTerminal(
 }
 
 async function closeEditorSessionFiles(sessionId: string): Promise<void> {
-  const session = editorSessions.get(sessionId);
+  const session = editorSessions.get(profiles.key(sessionId));
 
   if (!session) {
     return;
@@ -929,17 +853,12 @@ async function closeEditorSessionFiles(sessionId: string): Promise<void> {
   }
 
   if (tabsToClose.length) {
-    try {
-      await vscode.window.tabGroups.close(tabsToClose, true);
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      console.warn(
-        `[Convert] Could not close editor tabs for ${sessionId}: ${message}`,
-      );
+    if (!await vscode.window.tabGroups.close(tabsToClose, true)) {
+      throw Error("Editor close cancelled. Your working files are still open.");
     }
   }
 
-  editorSessions.delete(sessionId);
+  editorSessions.delete(profiles.key(sessionId));
   console.log(`[Convert] Closed editor files for session ${sessionId}`);
 }
 
@@ -977,54 +896,11 @@ function getDirtyEditorFileNames(session: EditorSession): string[] {
     .map((document) => getFileName(document.uri));
 }
 
-async function closeConvertEditorTabs(): Promise<void> {
-  const convertDir = vscode.Uri.joinPath(getWorkspaceRoot(), ".convert", profiles.id, editorWindowId).fsPath;
-  const normalizedConvertDir = convertDir.toLowerCase();
-  const tabsToClose: vscode.Tab[] = [];
-
-  for (const group of vscode.window.tabGroups.all) {
-    for (const tab of group.tabs) {
-      if (
-        tab.input instanceof vscode.TabInputText &&
-        tab.input.uri.fsPath.toLowerCase().startsWith(normalizedConvertDir)
-      ) {
-        tabsToClose.push(tab);
-      }
+async function closeConvertEditorTabs() {
+  for (const session of editorSessions.values()) {
+    if (session.profileId === profiles.id) {
+      await closeEditorSessionFiles(session.sessionId);
     }
-  }
-
-  if (tabsToClose.length) {
-    try {
-      await vscode.window.tabGroups.close(tabsToClose, true);
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      console.warn(`[Convert] Could not close previous editor tabs: ${message}`);
-    }
-  }
-
-  for (const [key, session] of editorSessions) {
-    if (session.profileId === profiles.id) { editorSessions.delete(key); }
-  }
-}
-
-async function clearConvertTempFiles(): Promise<void> {
-  const convertDir = vscode.Uri.joinPath(getWorkspaceRoot(), ".convert", profiles.id, editorWindowId);
-
-  try {
-    await vscode.workspace.fs.delete(convertDir, {
-      recursive: true,
-      useTrash: false,
-    });
-  } catch (err: unknown) {
-    if (
-      err instanceof vscode.FileSystemError &&
-      err.code === "FileNotFound"
-    ) {
-      return;
-    }
-
-    const message = err instanceof Error ? err.message : String(err);
-    console.warn(`[Convert] Could not clear .convert temp files: ${message}`);
   }
 }
 
@@ -1852,7 +1728,11 @@ export async function handleCreateExperimentMessage(
           throw new Error("Missing link to open.");
         }
 
-        await vscode.env.openExternal(vscode.Uri.parse(href));
+        const url = new URL(href);
+        if (url.protocol !== "https:" && url.protocol !== "http:") {
+          throw Error("Only HTTP and HTTPS links can be opened.");
+        }
+        await vscode.env.openExternal(vscode.Uri.parse(url.href));
         break;
       }
 
@@ -1942,7 +1822,8 @@ export async function handleMessage(
               : "apikey",
         };
 
-        await sessionStore?.updateSelection(selection);
+        await sessionStore?.updateSelection(selection, { emit: false });
+        if (sessionStore) { await new Targets(context, sessionStore).remember(sessionStore.getSelection()); }
         break;
       }
 
@@ -2302,11 +2183,16 @@ export async function handleMessage(
         );
 
         await webview.postMessage({
+          requestId: message.requestId,
+          accountId: message.accountId,
+          projectId: message.projectId,
+          experienceId: message.experienceId,
           command: "projects",
           sessionId: asString(message.sessionId),
           data: projects,
         });
-        if (!await getToken(context!)) { await profiles.markVerified(true); }
+        if (token === await profiles.get("apiKey")) { await profiles.markVerified(true); }
+        if (asString(message.search)) { break; }
         sessionStore?.cacheProjects(
           asString(message.accountId),
           extractListItems(projects)
@@ -2331,11 +2217,17 @@ export async function handleMessage(
         );
 
         await webview.postMessage({
+          requestId: message.requestId,
+          accountId: message.accountId,
+          projectId: message.projectId,
+          experienceId: message.experienceId,
           command: "experiences",
           sessionId: asString(message.sessionId),
           data: experiences,
         });
+        if (asString(message.search)) { break; }
         sessionStore?.cacheExperiences(
+          asString(message.accountId),
           asString(message.projectId),
           extractListItems(experiences)
             .map((item) => asRecord(item))
@@ -2360,7 +2252,7 @@ export async function handleMessage(
 
         const variationsData =
           (
-            variations as {
+            unwrapData(variations) as {
               variations?: Array<{ id: string | number; name: string }>;
             }
           )?.variations?.map((variation) => ({
@@ -2374,11 +2266,17 @@ export async function handleMessage(
         });
 
         await webview.postMessage({
+          requestId: message.requestId,
+          accountId: message.accountId,
+          projectId: message.projectId,
+          experienceId: message.experienceId,
           command: "variations",
           sessionId: asString(message.sessionId),
           data: variationsData,
         });
         sessionStore?.cacheVariations(
+          asString(message.accountId),
+          asString(message.projectId),
           asString(message.experienceId),
           variationsData,
         );
@@ -2433,7 +2331,7 @@ export async function handleMessage(
 
       case "closeEditor": {
         const sessionId = sanitizeSessionId(asString(message.sessionId));
-        const session = editorSessions.get(sessionId);
+        const session = editorSessions.get(profiles.key(sessionId));
 
         await closeEditorSessionFiles(sessionId);
         await webview.postMessage({
@@ -2469,9 +2367,6 @@ export async function handleMessage(
           `[Convert] Opening editor files for session ${sessionId} (${isGlobal ? "global" : `variation ${variationId}`})`,
         );
 
-        await closeConvertEditorTabs();
-        await clearConvertTempFiles();
-
         const details = isGlobal
           ? await convertApi.getExperienceDetails(
               token,
@@ -2486,10 +2381,12 @@ export async function handleMessage(
               experienceId,
               variationId,
             );
-        const code = isGlobal
-          ? extractGlobalCode(details)
-          : extractCustomCode(details, variationId);
-        const convertDir = vscode.Uri.joinPath(getWorkspaceRoot(), ".convert", profiles.id, editorWindowId);
+        const code = remoteCode(details, variationId, experienceId);
+        await closeConvertEditorTabs();
+        // Never overwrite a saved but unpushed draft when reopening a target.
+        const convertDir = vscode.Uri.joinPath(
+          getWorkspaceRoot(), ".convert", profiles.id, editorWindowId, randomBytes(6).toString("hex"),
+        );
         const editorBaseName = getEditorBaseName(
           sessionId,
           experienceName,
@@ -2502,7 +2399,7 @@ export async function handleMessage(
         await writeTextFile(jsUri, code.js);
         await writeTextFile(cssUri, code.css);
 
-        editorSessions.set(sessionId, {
+        editorSessions.set(profiles.key(sessionId), {
           profileId: profiles.id,
           sessionId,
           accountId,
@@ -2597,6 +2494,28 @@ export async function handleMessage(
         break;
       }
 
+      case "rollbackCode": {
+        const target = {
+          profileId: profiles.id,
+          accountId: asString(message.accountId),
+          projectId: asString(message.projectId),
+          experienceId: asString(message.experienceId),
+          variationId: asString(message.variationId),
+        };
+        const history = new History(context!.globalStorageUri.fsPath, target);
+        const rows = await history.list();
+        if (!rows.length) { throw Error("This target has no local snapshots."); }
+        const choice = await vscode.window.showQuickPick(rows.map(row => ({label:row.time, id:row.id})), {title:"Choose a snapshot to restore"});
+        if (!choice) { break; }
+        const label = [target.profileId,target.accountId,target.projectId,target.experienceId,target.variationId].join(" / ");
+        const confirmed = await vscode.window.showWarningMessage(
+          `Restore JS and CSS from ${choice.label} to ${label}?`, {modal:true}, "Restore");
+        if (confirmed === "Restore") {
+          await history.push(await resolveToken(message, context), {}, choice.id);
+          await webview.postMessage({command:"success",message:"Snapshot restored."});
+        }
+        break;
+      }
       case "pushEditor": {
         const token = await resolveToken(message, context);
         const sessionId = sanitizeSessionId(asString(message.sessionId));
@@ -2605,7 +2524,7 @@ export async function handleMessage(
         const experienceId = asString(message.experienceId);
         const variationId = asString(message.variationId);
         const isGlobal = variationId === "global";
-        const session = editorSessions.get(sessionId);
+        const session = editorSessions.get(profiles.key(sessionId));
 
         validateProjectSelection(
           accountId,
@@ -2623,7 +2542,7 @@ export async function handleMessage(
         }
 
         if (!hasOpenEditorSessionTabs(session)) {
-          editorSessions.delete(sessionId);
+          editorSessions.delete(profiles.key(sessionId));
           await webview.postMessage({
             command: "editorClosed",
             sessionId,
@@ -2640,7 +2559,7 @@ export async function handleMessage(
           session.experienceId !== experienceId ||
           session.variationId !== variationId
         ) {
-          editorSessions.delete(sessionId);
+          editorSessions.delete(profiles.key(sessionId));
           await webview.postMessage({
             command: "editorClosed",
             sessionId,
@@ -2661,9 +2580,6 @@ export async function handleMessage(
         const jsCode = await readTextFile(session.jsUri);
         const cssCode = await readTextFile(session.cssUri);
 
-        if (!jsCode.trim() && !cssCode.trim()) {
-          throw new Error("Editor files are empty. Add JS or CSS before pushing.");
-        }
 
         console.log(
           `[Convert] Pushing editor files for session ${sessionId} (${isGlobal ? "global" : `variation ${variationId}`})`,
@@ -2705,10 +2621,18 @@ export async function handleMessage(
 
         await new History(context!.globalStorageUri.fsPath, {profileId:profiles.id,accountId,projectId,experienceId,variationId:"global"}).push(token, {js:jsCode || undefined, css:cssCode || undefined});
 
+        if (context && sessionStore) {
+          const selection = sessionStore.getSelection();
+          const uploaded = resolveSelection(selection, {accountId,projectId,experienceId,variationId:"global"});
+          await new Targets(context, sessionStore).remember(uploaded, files.map(file => file.fsPath))
+            .catch(() => vscode.window.showWarningMessage("Upload succeeded. Could not record recent files."));
+        }
         await webview.postMessage({
           command: "success",
           sessionId: asString(message.sessionId),
           source: "upload",
+          uploadedPaths: files.map(file => file.fsPath),
+          uploadedTarget: {accountId,projectId,experienceId,variationId:"global"},
           message: "Global JS/CSS updated successfully!",
         });
         await postCdnUpdateToast(
@@ -2744,10 +2668,18 @@ export async function handleMessage(
 
         await new History(context!.globalStorageUri.fsPath, {profileId:profiles.id,accountId,projectId,experienceId,variationId}).push(token, {js:jsFiles.length ? jsFiles.join("\n\n") : undefined, css:cssFiles.length ? cssFiles.join("\n\n") : undefined});
 
+        if (context && sessionStore) {
+          const selection = sessionStore.getSelection();
+          const uploaded = resolveSelection(selection, {accountId,projectId,experienceId,variationId});
+          await new Targets(context, sessionStore).remember(uploaded, files.map(file => file.fsPath))
+            .catch(() => vscode.window.showWarningMessage("Upload succeeded. Could not record recent files."));
+        }
         await webview.postMessage({
           command: "success",
           sessionId: asString(message.sessionId),
           source: "upload",
+          uploadedPaths: files.map(file => file.fsPath),
+          uploadedTarget: {accountId,projectId,experienceId,variationId},
           message: "Code pushed successfully!",
         });
         await postCdnUpdateToast(webview, token, accountId, projectId);

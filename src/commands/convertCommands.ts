@@ -14,8 +14,8 @@ import {
   findMessage,
 } from "../services/actions/webviewDispatcher";
 import {
-  ActiveSelectionState,
   SessionStore,
+  resolveSelection,
 } from "../services/session/sessionStore";
 
 interface CommandDependencies extends DispatchDependencies {
@@ -79,6 +79,8 @@ function extractListItems(payload: unknown): unknown[] {
   }
 
   const nestedData = asRecord(record?.data);
+  const variations = nestedData?.variations ?? record?.variations;
+  if (Array.isArray(variations)) { return variations; }
   if (Array.isArray(nestedData?.data)) {
     return nestedData.data;
   }
@@ -225,7 +227,7 @@ async function enrichCreateExperimentArgs(
 
 async function resolveCommandToken(
   context: vscode.ExtensionContext,
-  sessionStore: SessionStore,
+  _sessionStore: SessionStore,
   apiKey?: string,
 ) {
   const oauthToken = await getToken(context);
@@ -241,16 +243,6 @@ async function resolveCommandToken(
   if (stored) { return stored; }
 
   throw new Error("Not authenticated. Add an API key or login with Convert.");
-}
-
-function resolveSelection(
-  selection: ActiveSelectionState,
-  patch?: Partial<ActiveSelectionState>,
-): ActiveSelectionState {
-  return {
-    ...selection,
-    ...patch,
-  };
 }
 
 function needsInput(message: string, missing: string[]) {
@@ -273,7 +265,7 @@ async function listProjects(
   }
 
   const search = asString(args?.search);
-  const cached = !search ? dependencies.sessionStore.getProjects(accountId) : [];
+  const cached = !search && !args?.apiKey ? dependencies.sessionStore.getProjects(accountId) : [];
   if (cached.length) {
     return {
       status: "ok",
@@ -355,7 +347,7 @@ async function listExperiments(
   }
 
   const search = asString(args?.search);
-  const cached = !search ? dependencies.sessionStore.getExperiences(resolved.projectId) : [];
+  const cached = !search && !args?.apiKey ? dependencies.sessionStore.getExperiences(resolved.accountId, resolved.projectId) : [];
   if (cached.length) {
     return {
       status: "ok",
@@ -410,7 +402,7 @@ async function listVariations(
     return needsInput("Choose an experiment before listing variations.", ["experienceId"]);
   }
 
-  const cached = dependencies.sessionStore.getVariations(resolved.experienceId);
+  const cached = args?.apiKey ? [] : dependencies.sessionStore.getVariations(resolved.accountId, resolved.projectId, resolved.experienceId);
   if (cached.length) {
     return {
       status: "ok",
@@ -789,12 +781,22 @@ async function callConvertApi(
   const requestBody = asObject(args?.body) ?? asObject(args?.payload);
 
   const write = () => convertApi.requestEndpoint(token,path,method,requestBody);
-  const match = /^\/accounts\/([^/]+)\/projects\/([^/]+)\/experiences\/([^/]+)(?:\/variations\/([^/]+))?\/update\/?$/i.exec(path.split("?")[0]);
-  const data = match && method !== "GET" && (match[4] || requestBody?.global_js !== undefined || requestBody?.global_css !== undefined)
-    ? await new History(dependencies.context.globalStorageUri.fsPath, {
-      profileId: profiles.id, accountId: match[1], projectId: match[2], experienceId: match[3], variationId:match[4] || "global",
-    }).push(token,{},undefined,write)
-    : await write();
+  const pathname = new URL(path,"https://api.convert.com").pathname;
+  if (pathname !== path.split("?")[0] || /[%\\#]/.test(pathname)) {
+    throw Error("Use a canonical account-scoped API path.");
+  }
+  const match = /^\/accounts\/([^/]+)\/projects\/([^/]+)\/experiences\/([^/]+)(?:\/variations\/([^/]+))?\/update\/?$/i.exec(pathname);
+  const writesGlobalCode = requestBody && ("global_js" in requestBody || "global_css" in requestBody);
+  let data;
+  if (match && method !== "GET" && (match[4] || writesGlobalCode)) {
+    const history = new History(dependencies.context.globalStorageUri.fsPath, {
+      profileId: profiles.id, accountId: match[1], projectId: match[2],
+      experienceId: match[3], variationId:match[4] || "global",
+    });
+    data = await history.push(token,{},undefined,write);
+  } else {
+    data = await write();
+  }
 
   return {
     status: "ok",
@@ -922,8 +924,8 @@ async function runDispatchAction(
 ) {
   const result = await dispatchMessage(
     {
-      command,
       ...payload,
+      command,
     },
     dependencies,
   );
@@ -963,16 +965,21 @@ async function pushCurrentVariation(
   const selection = await dependencies.sessionStore.refreshSelectionFromStorage();
   const resolved = resolveSelection(selection, args);
 
-  if (!resolved.accountId || !resolved.projectId || !resolved.experienceId || !resolved.variationId) {
+  if (!resolved.accountId || !resolved.projectId || !resolved.experienceId || !resolved.variationId || resolved.variationId === "global") {
     return needsInput(
       "Choose account, project, experiment, and variation before pushing code.",
       ["accountId", "projectId", "experienceId", "variationId"],
     );
   }
 
-  const filePaths = asStringArray(args?.filePaths);
-  if (!filePaths.length && !dependencies.fileStore.getAll().length) {
-    return needsInput("Select JS/CSS files before pushing the current variation.", ["filePaths"]);
+  let filePaths = asStringArray(args?.filePaths);
+  if (!filePaths.length && resolved.accountId === selection.accountId &&
+      resolved.projectId === selection.projectId && resolved.experienceId === selection.experienceId &&
+      selection.variationId === resolved.variationId) {
+    filePaths = dependencies.fileStore.getAll().map(uri => uri.fsPath);
+  }
+  if (!filePaths.length) {
+    return needsInput("Provide files for this specific target.", ["filePaths"]);
   }
 
   await dependencies.sessionStore.updateSelection({
@@ -1010,9 +1017,14 @@ async function pushGlobalCode(
     );
   }
 
-  const filePaths = asStringArray(args?.filePaths);
-  if (!filePaths.length && !dependencies.fileStore.getAll().length) {
-    return needsInput("Select JS/CSS files before pushing global code.", ["filePaths"]);
+  let filePaths = asStringArray(args?.filePaths);
+  if (!filePaths.length && resolved.accountId === selection.accountId &&
+      resolved.projectId === selection.projectId && resolved.experienceId === selection.experienceId &&
+      selection.variationId === "global") {
+    filePaths = dependencies.fileStore.getAll().map(uri => uri.fsPath);
+  }
+  if (!filePaths.length) {
+    return needsInput("Provide files for this specific target.", ["filePaths"]);
   }
 
   await dependencies.sessionStore.updateSelection({
@@ -1173,7 +1185,7 @@ async function startLocalServer(
 }
 
 export function registerConvertCommands(
-  context: vscode.ExtensionContext,
+  _context: vscode.ExtensionContext,
   dependencies: CommandDependencies,
 ) {
   const registrations: Array<[string, (...args: any[]) => any]> = [

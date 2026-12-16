@@ -4,8 +4,24 @@ All notable changes to this project will be documented in this file.
 
 ## [0.0.10] - Preview
 
-- Added a multi-file picker, Explorer's Add to Convert action and a temporary native drop target. Direct Shift-drop remains available on compatible VS Code builds.
-- Keep the upload file list synced with the displayed code tab.
+### Added
+
+- Permanent native Files Drop Zone alongside a multi-file picker and the Explorer action **convert vscode extension**.
+- Named OAuth and API-key connections, per-profile SecretStorage migration, account restoration and cross-window OAuth callback handling.
+- Shared local MCP endpoint with configurable port, owner verification, failover, session discovery, explicit window routing and profile listing.
+- Scoped local AI memory with search, revision history, discovery, management and JSON transfer.
+- Modern, Ocean, Grove, Iris and Ember themes alongside Classic, with persistent settings and in-place sidebar and wizard updates.
+- Local JS/CSS snapshots and confirmed rollback for variation and global writes, including supported MCP updates.
+- Recent targets, favourites, access checks, confirmed branch and folder mappings and suggestions from experiment names and prior uploads.
+- Repository guidance, a cross-platform handoff and a manual desktop testing checklist.
+
+### Fixed and improved
+
+- Isolated account and project caches, cleared stale child selections, rejected delayed search results and synchronized file queues with the active code tab.
+- Added keyboard navigation and narrow-width styling. Reopening the creation wizard keeps the active draft and original destination.
+- Guarded push confirmations against changed targets and files. Preserved omitted fields, explicit clears and saved editor drafts, including cancelled tab closure.
+- Preserved MCP window IDs across restarts, bounded health checks and request sizes, and handled malformed requests.
+- Expanded automated coverage for file routing, identity, concurrent OAuth, MCP, memory, code history, editor cancellation, themes and saved targets.
 
 ## [0.0.9]
 

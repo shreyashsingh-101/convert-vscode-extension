@@ -1,3 +1,4 @@
+import { currentTheme } from "../../theme";
 import * as vscode from "vscode";
 
 export function getCreateExperimentHtml(
@@ -23,6 +24,7 @@ export function getCreateExperimentHtml(
     ),
   );
 
+  const themeUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri,"media","theme.css"));
   const nonce = getNonce();
 
   return `<!doctype html>
@@ -35,9 +37,10 @@ export function getCreateExperimentHtml(
     >
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <link href="${styleUri}" rel="stylesheet">
+    <link href="${themeUri}" rel="stylesheet">
     <title>Create experiment</title>
   </head>
-  <body>
+  <body data-theme="${currentTheme()}">
     <main class="wizard-shell">
       <header class="wizard-header">
         <div>

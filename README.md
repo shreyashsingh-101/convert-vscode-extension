@@ -4,7 +4,9 @@ Convert VSCode Extension is a Visual Studio Code workflow for working with Conve
 
 ## v0.0.10 preview
 
-Add local JS and CSS from the code tab. **Drop files** opens a temporary native drop target for desktop versions that [block direct webview drops](https://github.com/microsoft/vscode/issues/339036).
+The permanent **Files Drop Zone** accepts local JS and CSS files from Explorer. The sidebar also offers a multi-file picker.
+
+Choose **Appearance** in the sidebar or set `convert.theme` in VS Code settings. Classic is the default. Modern, Ocean, Grove, Iris and Ember share a compact layout in both the sidebar and the creation wizard. The switch keeps your current draft open.
 
 ## What's New in v0.0.9
 
@@ -35,10 +37,14 @@ Add local JS and CSS from the code tab. **Drop files** opens a temporary native 
 1. Enter an API key and account ID, or save a Convert OAuth client ID and log in with Convert.
 2. Click **Load Projects**.
 3. Select a project, experiment, and variation.
-4. With Explorer and Convert visible side by side, drag local `.js` or `.css` files from Explorer onto **Drop JS / CSS here** without Shift. If the target does not appear, click **Drop files** first. You can also use **Browse files** or right-click selected files in Explorer and choose **Add to Convert**.
+4. Drag local JS or CSS files from Explorer onto **Files Drop Zone**, click the sidebar file picker, or right-click selected files in Explorer and choose **convert vscode extension**.
 5. Click **Push to Convert**.
 
-VS Code Settings → **Convert: File Drop Mode** controls the native target. Choose `automatic` for Explorer focus, `always` to keep it visible on code tabs, or `manual` for the button-only workflow. VS Code controls the view's position and may remember an earlier layout.
+File selection only queues files. Check the target in the push confirmation. A JS-only or CSS-only file upload preserves the omitted field. **Restore snapshot…** restores both fields from local history after confirmation. Each editor opening creates a separate draft directory under `.convert/`.
+
+### Saved destinations
+
+Use **Recents & favourites** to pin, switch or remove a saved target. **Map branch** and **Map folder** associate a destination with a Git branch or workspace folder. A matching branch takes precedence. Switching targets requires confirmation and does not upload code.
 
 ### Create an Experiment
 
@@ -86,6 +92,10 @@ The **AI / MCP** tab exposes an embedded local MCP server for AI clients.
 - Copy the generated MCP config directly from the extension.
 - Register the server as `ABTest Extension` in your MCP client config.
 
+The shared loopback port defaults to 8765. After changing `convert.mcpPort`, restart all VS Code windows. With multiple windows, call `list_sessions` and supply the chosen `windowId` in tool arguments. Use `list_profiles` to check the destination connection.
+
+The **AI memory** menu supports reviewing, editing, deleting, importing and exporting local notes. MCP clients can discover the guide at `convert://memory/guide`. Use global scope for generic information shared across connections. Choose profile, project or experiment for narrower visibility. Keep sensitive values out of notes and exports.
+
 Example generated MCP config:
 
 ```json
@@ -99,6 +109,8 @@ Example generated MCP config:
 ```
 
 ## Authentication Setup
+
+Use **Active connection** to switch named connections. Use **+ Add**, **Rename**, **Sign out** and **Delete** to manage them. Close any open experiment wizard before switching.
 
 ### API Key
 
@@ -114,7 +126,7 @@ Example generated MCP config:
 2. Add this callback URL to the OAuth client configuration:
 
    ```text
-   https://shreyashsingh-101.github.io/convert-vscode-extension/callback
+   https://shreyashsingh101.github.io/convert-vscode-extension/callback
    ```
 
 3. In the extension sidebar, click **Change Client ID**.
@@ -126,17 +138,19 @@ Example generated MCP config:
 ## Local Development
 
 1. Clone the repository.
-2. Run `npm install`.
-3. Run `npm run compile`.
+2. Run `npm ci`.
+3. Run `npm test` to compile and run the automated tests.
 4. Run `npm run lint`.
 5. Press `F5` in VS Code to launch an Extension Development Host.
 6. Open **Convert VSCode Extension** from the Activity Bar.
+
+For development and review, see [agent guidance](AGENTS.md), [handoff](HANDOFF.md), [implementation status](IMPLEMENTATION.md) and the [manual testing checklist](MANUAL_TESTING.md).
 
 ## Notes
 
 - OAuth client IDs are stored in VS Code secret storage.
 - OAuth tokens and account lists are stored in VS Code secret storage.
-- API key configuration is restored from extension global state.
+- API keys use per-connection VS Code SecretStorage. The preview migrates legacy credentials on startup and sidebar restoration.
 - The server workflow requires an existing AB Codeflame server setup and updates that server's `config.json`.
 - The MCP server is local-only and is intended for desktop AI clients that support MCP over HTTP.
 

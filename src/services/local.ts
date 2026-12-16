@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -23,8 +23,15 @@ export async function locked<T>(file: string, action: () => Promise<T>) {
       await delay(35);
     }
   }
+  const heartbeat = setInterval(() => {
+    const now = new Date();
+    void utimes(lock,now,now).catch(() => undefined);
+  },10000);
   try { return await action(); }
-  finally { await rm(lock, {recursive:true,force:true}); }
+  finally {
+    clearInterval(heartbeat);
+    await rm(lock, {recursive:true,force:true});
+  }
 }
 
 export async function updateLocal<T>(file: string, initial: T, change: (data:T) => void | Promise<void>) {

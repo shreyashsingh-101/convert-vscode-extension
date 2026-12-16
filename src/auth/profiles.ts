@@ -24,7 +24,7 @@ export class Profiles {
   async initialize(context: vscode.ExtensionContext) {
     this.context = context;
     this.file = join(context.globalStorageUri.fsPath,"profiles.json");
-    const items = await updateLocal(this.file, [base], async () => {
+    const items = await updateLocal(this.file, [{...base}], async () => {
       const saved = context.globalState.get<ActiveSelectionState & {apiKey?:string}>("convertConfig");
       if (saved) {
         const {apiKey, ...selection} = saved;
